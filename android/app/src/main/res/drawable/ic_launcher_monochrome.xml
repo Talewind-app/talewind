@@ -10,9 +10,10 @@
         android:scaleY="0.155"
         android:translateX="13.39"
         android:translateY="18.5">
-        <path android:fillColor="#FF000000" android:pathData="M120,140 Q190,120 256,156 L256,392 Q190,356 120,376Z" />
-        <path android:fillColor="#FF000000" android:pathData="M392,140 Q322,120 256,156 L256,392 Q322,356 392,376Z" />
-        <path android:fillColor="#00000000" android:pathData="M232,226 L300,274 L232,322Z" />
+        <path
+            android:fillColor="#FF000000"
+            android:fillType="evenOdd"
+            android:pathData="M120,140 Q190,120 256,156 L256,392 Q190,356 120,376Z M392,140 Q322,120 256,156 L256,392 Q322,356 392,376Z M232,226 L300,274 L232,322Z" />
         <path
             android:pathData="M300,112 C340,96 380,104 404,86 M318,84 C350,74 372,80 392,66"
             android:strokeColor="#FF000000"
