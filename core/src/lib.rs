@@ -1,9 +1,12 @@
 //! Talewind core: platform-independent audiobook logic.
 
+uniffi::setup_scaffolding!();
+
+pub mod library;
 pub mod sleep_timer;
 
 /// A chapter within a book, in seconds.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct Chapter {
     pub title: String,
     pub start: f64,
@@ -11,10 +14,12 @@ pub struct Chapter {
 }
 
 /// Returns the index of the chapter containing `time`.
-pub fn chapter_at(chapters: &[Chapter], time: f64) -> Option<usize> {
+#[uniffi::export]
+pub fn chapter_at(chapters: &[Chapter], time: f64) -> Option<u32> {
     chapters
         .iter()
         .position(|c| time >= c.start && time < c.start + c.duration)
+        .map(|i| i as u32)
 }
 
 #[cfg(test)]

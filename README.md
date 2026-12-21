@@ -13,3 +13,9 @@ Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer
 2. Widgets, Android Auto, Wear OS.
 3. Optional cloud sync and in-app purchase (own backend).
 4. iPhone app on the same core.
+
+## Building
+Requirements: Rust, `cargo install cargo-ndk`, `rustup target add aarch64-linux-android x86_64-linux-android`, Android Studio (SDK 35 + NDK).
+
+- Core tests: `cargo test`
+- Android: open `android/` in Android Studio and run. Gradle builds the Rust core with cargo-ndk and generates the Kotlin bindings before each build.
