@@ -44,7 +44,7 @@ pub struct Bookmark {
 }
 
 #[derive(uniffi::Object)]
-pub struct Library {
+pub struct BookLibrary {
     conn: Mutex<Connection>,
 }
 
@@ -86,7 +86,7 @@ fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<Book> {
 const BOOK_COLS: &str = "id, title, author, uri, duration, position, speed, finished, last_played_at";
 
 #[uniffi::export]
-impl Library {
+impl BookLibrary {
     /// Opens (or creates) the library database at `path`. Use ":memory:" for tests.
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Self, LibraryError> {
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn add_list_save() {
-        let lib = Library::open(":memory:".into()).unwrap();
+        let lib = BookLibrary::open(":memory:".into()).unwrap();
         let a = lib.add_book("A".into(), None, "u1".into(), 100.0).unwrap();
         let again = lib.add_book("A".into(), None, "u1".into(), 100.0).unwrap();
         assert_eq!(a.id, again.id);
