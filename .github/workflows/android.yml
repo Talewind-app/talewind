@@ -28,9 +28,12 @@ jobs:
         run: cargo test
 
       - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
 
       - name: Install NDK
         run: |
+          yes | sdkmanager --licenses > /dev/null || true
           sdkmanager --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
