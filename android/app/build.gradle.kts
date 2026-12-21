@@ -1,0 +1,55 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "app.talewind"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "app.talewind"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+    buildFeatures { compose = true }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    sourceSets["main"].java.srcDir(layout.buildDirectory.dir("generated/uniffi"))
+    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
+}
+
+// Builds the Rust core for Android ABIs (needs cargo-ndk + Android NDK) and generates Kotlin bindings.
+val rustRoot = rootProject.projectDir.parentFile
+val buildRust by tasks.registering(Exec::class) {
+    workingDir = rustRoot
+    commandLine("cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64",
+        "-o", layout.buildDirectory.dir("rustJniLibs").get().asFile.path,
+        "build", "--release", "-p", "talewind-core")
+}
+val genBindings by tasks.registering(Exec::class) {
+    dependsOn(buildRust)
+    workingDir = rustRoot
+    commandLine("cargo", "run", "-q", "--bin", "uniffi-bindgen", "--", "generate",
+        "--library", "target/x86_64-linux-android/release/libtalewind_core.so",
+        "--language", "kotlin", "--out-dir", layout.buildDirectory.dir("generated/uniffi").get().asFile.path)
+}
+tasks.named("preBuild") { dependsOn(genBindings) }
+
+dependencies {
+    val media3 = "1.5.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-session:$media3")
+    implementation("net.java.dev.jna:jna:5.15.0@aar")
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.9.0")
+}
