@@ -78,9 +78,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val client = account.client.value ?: return
         val c = controller ?: return
         if (syncing?.isActive == true) return
+        val loaded = c.currentMediaItem?.bookId // The controller may only be asked on the main thread.
         syncing = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { client.syncAll(lib, c.currentMediaItem?.bookId) }
+                withContext(Dispatchers.IO) { client.syncAll(lib, loaded) }
             } catch (e: AbsException.SessionExpired) {
                 message.value = e.message
             } catch (e: AbsException) {

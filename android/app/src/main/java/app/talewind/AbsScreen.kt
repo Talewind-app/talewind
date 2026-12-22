@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -80,6 +81,8 @@ private fun SignInForm(ui: AbsUi, onSignIn: (String, String, String) -> Unit) {
     var server by rememberSaveable { mutableStateOf(ui.server) }
     var username by rememberSaveable { mutableStateOf(ui.username) }
     var password by remember { mutableStateOf("") }
+    val ready = !ui.busy && server.isNotBlank() && username.isNotBlank()
+    val submit = { onSignIn(server, username.trim(), password) }
     Column(
         Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -109,12 +112,13 @@ private fun SignInForm(ui: AbsUi, onSignIn: (String, String, String) -> Unit) {
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { defaultKeyboardAction(ImeAction.Done); if (ready) submit() }),
             modifier = Modifier.fillMaxWidth(),
         )
         ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Button(
-            onClick = { onSignIn(server, username.trim(), password) },
-            enabled = !ui.busy && server.isNotBlank() && username.isNotBlank(),
+            onClick = submit,
+            enabled = ready,
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (ui.busy) "Signing in…" else "Sign in") }
     }
