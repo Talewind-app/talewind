@@ -31,6 +31,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -60,6 +61,7 @@ class PlaybackService : MediaSessionService() {
 
     /** True while asking the server for a newer place: saving now would make the old one look newest. */
     private var catchingUp = false
+    private var sendingMove: Job? = null
     private lateinit var settings: Settings
     private var chapters: List<Chapter> = emptyList()
 
@@ -347,7 +349,22 @@ class PlaybackService : MediaSessionService() {
             // Another book took over: keep the place in the one that was playing.
             if (bookId != new.mediaItem?.bookId && !catchingUp && old.positionMs > 0) {
                 store(bookId, item.startSecs + old.positionMs / 1000.0, 0.0, send = true)
+            } else if (reason == Player.DISCONTINUITY_REASON_SEEK && !player.playWhenReady) {
+                keepPausedMove(bookId)
             }
+        }
+    }
+
+    /** Moving while paused has no later save to rely on. It's sent once the person has stopped moving. */
+    private fun keepPausedMove(bookId: Long) {
+        val saved = library.book(bookId)?.positionSecs ?: return
+        // A place that just came from the server is saved already, and mustn't count as a newer play here.
+        if (abs(player.bookPositionSecs - saved) < 1) return
+        savePlace(send = false)
+        sendingMove?.cancel()
+        sendingMove = scope.launch {
+            delay(SEND_MOVE_AFTER_MS)
+            if (!player.playWhenReady && player.currentMediaItem?.bookId == bookId) savePlace(send = true)
         }
     }
 
@@ -404,6 +421,7 @@ class PlaybackService : MediaSessionService() {
     private companion object {
         const val SAVE_EVERY_MS = 10_000L
         const val SEND_EVERY_SAVES = 3
+        const val SEND_MOVE_AFTER_MS = 1_500L
         const val STALE_AFTER_MS = 30_000L
         const val FADE_SECS = 5
         const val BOOST_MILLIBELS = 600 // Twice the volume.
