@@ -168,9 +168,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun delete(book: Book) { lib.deleteBook(book.id); refresh() }
 
     private suspend fun tickLoop() {
+        var n = 0
         while (true) {
             delay(1000)
             val c = controller ?: continue
+            // The service saves the place, so the progress bars in the list follow from the library.
+            if (++n % 5 == 0) refresh()
             _ui.value = _ui.value.copy(positionSecs = c.bookPositionSecs, durationSecs = c.bookDurationSecs)
             if (c.isPlaying) {
                 val r = sleepTimerTick(_ui.value.sleep)
