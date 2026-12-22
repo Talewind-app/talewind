@@ -19,7 +19,11 @@ object Importer {
 
     private class Doc(val uri: Uri, val id: String, val name: String, val mime: String)
 
-    fun importFiles(context: Context, uris: List<Uri>, folder: Long?, onProgress: (Int) -> Unit): Int {
+    /** What the file picker offers. Phones that don't know .m4b call it a plain file. */
+    val PICKABLE = arrayOf("audio/*", "video/mp4", "application/octet-stream")
+
+    fun importFiles(context: Context, picked: List<Uri>, folder: Long?, onProgress: (Int) -> Unit): Int {
+        val uris = picked.filter { isAudio(displayName(context, it), context.contentResolver.getType(it).orEmpty()) }
         val names = uris.map { displayName(context, it).substringBeforeLast('.') }
         var added = 0
         for (i in playOrder(names)) {
@@ -55,7 +59,7 @@ object Importer {
     private fun addFolder(context: Context, tree: Uri, docId: String, name: String, parent: Long?, counter: Counter) {
         val children = children(context, tree, docId)
         val folders = children.filter { it.mime == Document.MIME_TYPE_DIR }
-        val unsorted = children.filter { isAudio(it) }
+        val unsorted = children.filter { isAudio(it.name, it.mime) }
         val audio = playOrder(unsorted.map { it.name }).map { unsorted[it.toInt()] }
         val image = children.filter { it.mime.startsWith("image/") }.let { all ->
             all.firstOrNull { it.name.startsWith("cover", ignoreCase = true) || it.name.startsWith("folder", ignoreCase = true) } ?: all.firstOrNull()
@@ -143,8 +147,8 @@ object Importer {
         }
     }
 
-    private fun isAudio(d: Doc) = d.mime.startsWith("audio/") ||
-        d.name.substringAfterLast('.', "").lowercase() in setOf("m4b", "m4a", "mp3", "ogg", "opus", "flac", "aac", "wav")
+    private fun isAudio(name: String, mime: String) = mime.startsWith("audio/") ||
+        name.substringAfterLast('.', "").lowercase() in setOf("m4b", "m4a", "mp3", "ogg", "opus", "flac", "aac", "wav", "mp4")
 
     private fun children(context: Context, tree: Uri, docId: String): List<Doc> {
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
