@@ -5,22 +5,32 @@ import android.content.ComponentName
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.talewind_core.AbsException
+import uniffi.talewind_core.AbsItem
 import uniffi.talewind_core.Book
+import uniffi.talewind_core.Bookmark
+import uniffi.talewind_core.BookmarkKind
+import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.SleepTimer
-import uniffi.talewind_core.resumePosition
-import uniffi.talewind_core.sleepTimerTick
+import uniffi.talewind_core.chapterAt
 
 data class PlayerUi(
     val book: Book? = null,
+    val chapters: List<Chapter> = emptyList(),
+    /** Which of [chapters] is playing. */
+    val chapter: Int? = null,
     val isPlaying: Boolean = false,
     val positionSecs: Double = 0.0,
     val durationSecs: Double = 0.0,
@@ -30,95 +40,234 @@ data class PlayerUi(
 
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val lib = app.library
-    val books = MutableStateFlow(lib.books())
+    private val account = app.talewind.absAccount
+    private val settings = app.talewind.settings
     private val _ui = MutableStateFlow(PlayerUi())
     val ui: StateFlow<PlayerUi> = _ui
+
+    /** Something to tell the person, shown once. */
+    val message = MutableStateFlow<String?>(null)
+
+    /** The full player covers the screen. */
+    val showPlayer = MutableStateFlow(false)
     private var controller: MediaController? = null
+    private var opening: Job? = null
+    private var syncing: Job? = null
 
     init {
+        viewModelScope.launch { app.talewind.sleep.collect { _ui.value = _ui.value.copy(sleep = it) } }
+        viewModelScope.launch { app.talewind.libraryChanges.collect { reread() } }
+        // The last book waits in the player bar, ready to go on.
+        lib.books().firstOrNull { it.lastPlayedAt != null && !it.finished }?.let {
+            show(it)
+            if (settings.now.openPlayerOnLaunch) showPlayer.value = true
+        }
         viewModelScope.launch {
             val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
-            controller = MediaController.Builder(app, token).buildAsync().await().also {
-                it.addListener(object : Player.Listener {
+            controller = MediaController.Builder(app, token).buildAsync().await().also { c ->
+                c.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         _ui.value = _ui.value.copy(isPlaying = isPlaying)
-                        if (!isPlaying) savePosition()
+                    }
+
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        // The service moves on to the next book by itself.
+                        val id = mediaItem?.bookId ?: return
+                        if (id != _ui.value.book?.id) lib.book(id)?.let(::show)
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        // The core's own words (such as an expired sign-in) are nested inside the player's error.
+                        val cause = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is AbsException }
+                        message.value = cause?.message ?: "Couldn't play this book (${error.errorCodeName})."
                     }
                 })
+                // The service may still be playing from before this screen existed.
+                c.currentMediaItem?.bookId?.let(lib::book)?.let {
+                    show(it)
+                    _ui.value = _ui.value.copy(isPlaying = c.isPlaying)
+                }
             }
+            syncWithServer()
             tickLoop()
         }
     }
 
-    fun refresh() { books.value = lib.books() }
+    fun refresh() = getApplication<TalewindApp>().libraryChanged()
+
+    private fun show(book: Book) {
+        val speed = if (settings.now.globalSpeedOn) settings.now.globalSpeed else book.speed
+        _ui.value = _ui.value.copy(book = book, speed = speed, positionSecs = book.positionSecs, durationSecs = book.durationSecs)
+        showChapters()
+    }
+
+    private fun showChapters() {
+        val chapters = _ui.value.book?.let { lib.chapters(it.id) } ?: emptyList()
+        _ui.value = _ui.value.copy(chapters = chapters, chapter = chapterAt(chapters, _ui.value.positionSecs)?.toInt())
+    }
+
+    /** Picks up changes made elsewhere, such as a new title or a removed book. */
+    private fun reread() {
+        val shown = _ui.value.book ?: return
+        val now = lib.book(shown.id)
+        if (now == null) {
+            showPlayer.value = false
+            _ui.value = PlayerUi(sleep = _ui.value.sleep)
+            return
+        }
+        _ui.value = _ui.value.copy(book = now)
+        if (controller?.currentMediaItem == null) _ui.value = _ui.value.copy(positionSecs = now.positionSecs)
+        showChapters()
+    }
+
+    /** Trades progress with Audiobookshelf for every server book, so the library shows where you really are. */
+    fun syncWithServer() {
+        val client = account.client.value ?: return
+        val c = controller ?: return
+        if (syncing?.isActive == true) return
+        val loaded = c.currentMediaItem?.bookId // The controller may only be asked on the main thread.
+        syncing = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { client.syncAll(lib, loaded) }
+            } catch (e: AbsException.SessionExpired) {
+                message.value = e.message
+            } catch (e: AbsException) {
+                // Away from home, most likely: unsent progress waits for the next sync.
+            }
+            refresh()
+        }
+    }
+
+    /** Adds a book from the server to the library and plays it. */
+    fun playFromServer(item: AbsItem) {
+        val book = lib.addRemoteBook(item.id, item.title, item.author, item.durationSecs)
+        refresh()
+        play(book)
+    }
 
     fun play(book: Book) {
         val c = controller ?: return
-        if (_ui.value.book?.id == book.id) { c.play(); return }
-        savePosition()
-        val item = MediaItem.Builder()
-            .setUri(book.uri)
-            .setMediaId(book.id.toString())
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(book.title).setArtist(book.author).build())
-            .build()
-        c.setMediaItem(item, (resumePosition(book, SMART_REWIND_SECS) * 1000).toLong())
-        c.setPlaybackSpeed(book.speed)
-        c.prepare()
-        c.play()
-        _ui.value = _ui.value.copy(book = book, speed = book.speed)
-    }
-
-    fun togglePlay() { controller?.run { if (isPlaying) pause() else play() } }
-    fun skip(secs: Int) { controller?.run { seekTo((currentPosition + secs * 1000L).coerceAtLeast(0)) } }
-    fun seekTo(secs: Double) { controller?.seekTo((secs * 1000).toLong()) }
-
-    fun setSpeed(speed: Float) {
-        controller?.setPlaybackSpeed(speed)
-        _ui.value.book?.let { lib.setSpeed(it.id, speed) }
-        _ui.value = _ui.value.copy(speed = speed)
-    }
-
-    fun setSleep(minutes: Int?) {
-        _ui.value = _ui.value.copy(
-            sleep = if (minutes == null) SleepTimer.Off else SleepTimer.Countdown((minutes * 60).toUInt()),
-        )
-    }
-
-    fun addBookmark() {
-        val b = _ui.value.book ?: return
-        lib.addBookmark(b.id, _ui.value.positionSecs, null)
-    }
-
-    fun delete(book: Book) { lib.deleteBook(book.id); refresh() }
-
-    private suspend fun tickLoop() {
-        var n = 0
-        while (true) {
-            delay(1000)
-            val c = controller ?: continue
-            _ui.value = _ui.value.copy(
-                positionSecs = c.currentPosition / 1000.0,
-                durationSecs = c.duration.takeIf { it > 0 }?.div(1000.0) ?: 0.0,
-            )
-            if (c.isPlaying) {
-                val r = sleepTimerTick(_ui.value.sleep)
-                _ui.value = _ui.value.copy(sleep = r.state)
-                if (r.shouldPause) c.pause()
-                if (++n % 10 == 0) savePosition()
+        opening?.cancel()
+        if (c.currentMediaItem?.bookId == book.id && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
+            c.play()
+            return
+        }
+        opening = viewModelScope.launch {
+            try {
+                val loaded = getApplication<TalewindApp>().loader.load(book.id) ?: return@launch
+                c.open(loaded)
+                show(loaded.book)
+                refresh()
+            } catch (e: AbsException) {
+                message.value = e.message
+            } catch (e: SignInNeeded) {
+                message.value = e.message
             }
         }
     }
 
-    private fun savePosition() {
-        val b = _ui.value.book ?: return
+    fun togglePlay() {
         val c = controller ?: return
-        lib.savePosition(b.id, c.currentPosition / 1000.0, c.duration.coerceAtLeast(0) / 1000.0, System.currentTimeMillis() / 1000)
+        if (c.isPlaying) c.pause() else _ui.value.book?.let(::play)
+    }
+
+    fun skipBack() = move { it - settings.now.skipBackSecs }
+    fun skipForward() = move { it + settings.now.skipForwardSecs }
+
+    /** Goes to a place the person picked, and bookmarks the one they left. */
+    fun jumpTo(secs: Double) {
+        val b = _ui.value.book ?: return
+        lib.setAutoBookmark(b.id, _ui.value.positionSecs, BookmarkKind.SKIP)
+        move { secs }
+    }
+
+    fun nextChapter() {
+        val next = _ui.value.chapters.getOrNull((_ui.value.chapter ?: return) + 1) ?: return
+        jumpTo(next.start + CHAPTER_LEAD_SECS)
+    }
+
+    /** Back to the start of the chapter, or to the one before when it has only just started. */
+    fun previousChapter() {
+        val i = _ui.value.chapter ?: return
+        val current = _ui.value.chapters[i]
+        val target = if (_ui.value.positionSecs - current.start > 3 || i == 0) current else _ui.value.chapters[i - 1]
+        jumpTo(target.start + CHAPTER_LEAD_SECS)
+    }
+
+    /** Moves within the book. One that isn't loaded yet starts playing from there. */
+    private fun move(to: (Double) -> Double) {
+        val c = controller ?: return
+        val book = _ui.value.book ?: return
+        val loaded = c.currentMediaItem?.bookId == book.id
+        val end = _ui.value.durationSecs.takeIf { it > 0 } ?: Double.MAX_VALUE
+        val target = to(if (loaded) c.bookPositionSecs else _ui.value.positionSecs).coerceIn(0.0, end)
+        if (loaded) {
+            c.seekToBookPosition(target)
+            showPosition(c)
+        } else {
+            lib.savePosition(book.id, target, _ui.value.durationSecs, System.currentTimeMillis() / 1000)
+            play(book)
+        }
+    }
+
+    private fun showPosition(c: Player) {
+        val at = c.bookPositionSecs
+        _ui.value = _ui.value.copy(
+            positionSecs = at,
+            durationSecs = c.bookDurationSecs.takeIf { it > 0 } ?: _ui.value.durationSecs,
+            chapter = chapterAt(_ui.value.chapters, at)?.toInt(),
+        )
+    }
+
+    fun setSpeed(speed: Float) {
+        controller?.setPlaybackSpeed(speed)
+        if (settings.now.globalSpeedOn) settings.update { it.copy(globalSpeed = speed) }
+        else _ui.value.book?.let { lib.setSpeed(it.id, speed) }
+        _ui.value = _ui.value.copy(speed = speed)
+    }
+
+    /** After switching between one speed for all books and one for each. */
+    fun globalSpeedChanged(on: Boolean) {
+        settings.update { it.copy(globalSpeedOn = on, globalSpeed = if (on) _ui.value.speed else it.globalSpeed) }
+        val book = _ui.value.book?.let { lib.book(it.id) } ?: return
+        val speed = if (on) settings.now.globalSpeed else book.speed
+        controller?.setPlaybackSpeed(speed)
+        _ui.value = _ui.value.copy(speed = speed)
+    }
+
+    /** `choice` is minutes, [Prefs.END_OF_CHAPTER], or null for off. */
+    fun setSleep(choice: Int?) {
+        getApplication<TalewindApp>().sleep.value = when (choice) {
+            null -> SleepTimer.Off
+            Prefs.END_OF_CHAPTER -> SleepTimer.EndOfChapter
+            else -> SleepTimer.Countdown((choice * 60).toUInt())
+        }
+        if (choice != null) settings.update { it.copy(lastSleep = choice) }
+    }
+
+    fun addBookmark(): Bookmark? = _ui.value.book?.let { lib.addBookmark(it.id, _ui.value.positionSecs, null) }
+    fun bookmarks(): List<Bookmark> = _ui.value.book?.let { lib.bookmarks(it.id) } ?: emptyList()
+    fun setNote(bookmark: Bookmark, note: String) = lib.setBookmarkNote(bookmark.id, note.trim().ifEmpty { null })
+    fun deleteBookmark(bookmark: Bookmark) = lib.deleteBookmark(bookmark.id)
+
+    private suspend fun tickLoop() {
+        var n = 0
+        while (true) {
+            delay(500)
+            val c = controller ?: continue
+            if (c.currentMediaItem?.bookId != _ui.value.book?.id) continue
+            showPosition(c)
+            // The service saves the place, so the progress bars in the list follow from the library.
+            if (c.isPlaying && ++n % 20 == 0) refresh()
+        }
     }
 
     override fun onCleared() {
-        savePosition()
         controller?.release()
     }
 
-    companion object { const val SMART_REWIND_SECS = 5.0 }
+    private companion object {
+        /** Exactly on the start, rounding can land in the chapter before. */
+        const val CHAPTER_LEAD_SECS = 0.01
+    }
 }
