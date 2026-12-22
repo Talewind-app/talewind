@@ -95,7 +95,7 @@ fun LibraryScreen(
                     var open by remember { mutableStateOf(false) }
                     FloatingActionButton(onClick = { open = true }) { Icon(Icons.Default.Add, "Add") }
                     DropdownMenu(open, onDismissRequest = { open = false }) {
-                        MenuItem("Add files", Icons.Default.AudioFile) { open = false; files.launch(arrayOf("audio/*", "video/mp4")) }
+                        MenuItem("Add files", Icons.Default.AudioFile) { open = false; files.launch(Importer.PICKABLE) }
                         MenuItem("Add a folder", Icons.Default.DriveFolderUpload) { open = false; tree.launch(null) }
                         MenuItem("New library folder", Icons.Default.CreateNewFolder) { open = false; ask = Ask.NewFolder }
                     }
