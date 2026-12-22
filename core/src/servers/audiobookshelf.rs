@@ -2,10 +2,12 @@
 //! that changes on every use; older ones hand out one permanent token.
 
 use super::*;
+use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 
 /// Refresh a token this long before it expires.
 const EXPIRY_MARGIN_SECS: i64 = 120;
+const MAX_AUTHORS_SEARCHED: usize = 3;
 
 fn bad() -> ServerError {
     ServerError::BadResponse { kind: ServerKind::Audiobookshelf.name() }
@@ -96,7 +98,21 @@ pub(super) fn items(c: &ServerClient, library: &str, page: u32, limit: u32) -> R
 
 pub(super) fn search(c: &ServerClient, library: &str, query: &str) -> Result<Vec<ServerItem>> {
     let v = c.get(&format!("/api/libraries/{}/search?limit=50&q={}", encode(library), encode(query)))?;
-    Ok(books_in(v["book"].as_array().ok_or_else(bad)?.iter().map(|m| &m["libraryItem"])))
+    let mut found = books_in(v["book"].as_array().ok_or_else(bad)?.iter().map(|m| &m["libraryItem"]));
+    // The server lists authors apart from books.
+    for id in v["authors"].as_array().into_iter().flatten().filter_map(|a| text(&a["id"])).take(MAX_AUTHORS_SEARCHED) {
+        let filter = encode(&STANDARD.encode(id));
+        let v = c.get(&format!(
+            "/api/libraries/{}/items?minified=1&sort=media.metadata.title&limit=100&filter=authors.{filter}",
+            encode(library)
+        ))?;
+        for b in books_in(v["results"].as_array().ok_or_else(bad)?.iter()) {
+            if !found.iter().any(|f| f.id == b.id) {
+                found.push(b);
+            }
+        }
+    }
+    Ok(found)
 }
 
 pub(super) fn in_progress(c: &ServerClient) -> Result<Vec<ServerItem>> {

@@ -7,6 +7,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 /// Jellyfin counts time in ticks of 100 ns.
 const TICKS: f64 = 10_000_000.0;
+const MAX_FOLDERS_SEARCHED: usize = 5;
 const FIELDS: &str = "enableImages=false&recursive=true&includeItemTypes=AudioBook";
 
 fn bad() -> ServerError {
@@ -105,13 +106,25 @@ pub(super) fn items(c: &ServerClient, library: &str, page: u32, limit: u32) -> R
     Ok(ServerPage { items: books_in(&v)?, has_more: start + (limit as u64) < v["TotalRecordCount"].as_u64().unwrap_or(0) })
 }
 
+/// Jellyfin only looks at the names of files, often just "Part 1", so this also looks at the names of
+/// the folders they're in, which are usually the author and the book.
 pub(super) fn search(c: &ServerClient, library: &str, query: &str) -> Result<Vec<ServerItem>> {
-    books_in(&c.get(&format!(
-        "/Items?userId={}&parentId={}&{FIELDS}&limit=50&searchTerm={}",
-        user(c),
+    let user = user(c);
+    let v = c.get(&format!(
+        "/Items?userId={user}&parentId={}&enableImages=false&recursive=true&includeItemTypes=AudioBook,Folder&limit=50&searchTerm={}",
         encode(library),
         encode(query)
-    ))?)
+    ))?;
+    let (folders, files): (Vec<_>, Vec<_>) = v["Items"].as_array().ok_or_else(bad)?.iter().cloned().partition(|i| i["Type"] == "Folder");
+    let mut found = books_in(&json!({ "Items": files }))?;
+    for id in folders.iter().filter_map(|f| text(&f["Id"])).take(MAX_FOLDERS_SEARCHED) {
+        for b in books_in(&c.get(&format!("/Items?userId={user}&parentId={}&{FIELDS}&sortBy=Album,SortName&limit=50", encode(&id)))?)? {
+            if !found.contains(&b) {
+                found.push(b);
+            }
+        }
+    }
+    Ok(found)
 }
 
 pub(super) fn in_progress(c: &ServerClient) -> Result<Vec<ServerItem>> {
