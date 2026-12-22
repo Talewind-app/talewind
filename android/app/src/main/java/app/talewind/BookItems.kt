@@ -6,8 +6,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import uniffi.talewind_core.AbsTrack
+import uniffi.talewind_core.AudioFile
 import uniffi.talewind_core.Book
+import uniffi.talewind_core.ServerTrack
 
 /**
  * A book in the player is a playlist with one entry per audio file. Each entry carries its book and
@@ -17,9 +18,15 @@ private const val BOOK_ID = "book_id"
 private const val START_SECS = "start_secs"
 private const val TOTAL_SECS = "total_secs"
 
-fun localBookItems(book: Book): List<MediaItem> = listOf(bookItem(book, book.uri, 0.0, 0.0, null))
+fun localBookItems(book: Book, files: List<AudioFile>, coverUrl: String?): List<MediaItem> {
+    // The player learns a single file's exact length by itself.
+    if (files.size == 1) return listOf(bookItem(book, files[0].uri, 0.0, 0.0, coverUrl))
+    val total = files.sumOf { it.durationSecs }
+    var start = 0.0
+    return files.map { f -> bookItem(book, f.uri, start, total, coverUrl).also { start += f.durationSecs } }
+}
 
-fun serverBookItems(book: Book, tracks: List<AbsTrack>, coverUrl: String): List<MediaItem> {
+fun serverBookItems(book: Book, tracks: List<ServerTrack>, coverUrl: String): List<MediaItem> {
     val total = tracks.last().let { it.startSecs + it.durationSecs }
     return tracks.map { bookItem(book, it.url, it.startSecs, total, coverUrl) }
 }

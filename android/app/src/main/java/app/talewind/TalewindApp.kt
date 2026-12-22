@@ -2,16 +2,39 @@ package app.talewind
 
 import android.app.Application
 import android.content.Context
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import okhttp3.OkHttpClient
 import uniffi.talewind_core.BookLibrary
+import uniffi.talewind_core.SleepTimer
 
-class TalewindApp : Application() {
+class TalewindApp : Application(), SingletonImageLoader.Factory {
     lateinit var library: BookLibrary
         private set
-    lateinit var absAccount: AbsAccount
+    lateinit var servers: ServerAccounts
         private set
+
+    lateinit var settings: Settings
+        private set
+    val loader by lazy { BookLoader(this) }
+
+    /** The sleep timer. The player service counts it down, so it works with the screen closed. */
+    val sleep = MutableStateFlow<SleepTimer>(SleepTimer.Off)
+
+    /** Takes a book out of the player, if it's in it. Set by the player service while it runs. */
+    var unloadBook: ((Long) -> Unit)? = null
+
+    /** Goes up whenever something in the library changed, so that open screens read it again. */
+    val libraryChanges = MutableStateFlow(0)
+
+    fun libraryChanged() = libraryChanges.update { it + 1 }
 
     /** For work that must outlive a screen or the player, such as sending progress to a server. */
     val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -19,8 +42,25 @@ class TalewindApp : Application() {
     override fun onCreate() {
         super.onCreate()
         library = BookLibrary.open(getDatabasePath("library.db").also { it.parentFile?.mkdirs() }.path)
-        absAccount = AbsAccount(this)
+        servers = ServerAccounts(this)
+        settings = Settings(this)
     }
+
+    /** Covers on a server need the same sign-in and headers as everything else there. */
+    override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
+        .components {
+            add(OkHttpNetworkFetcherFactory(callFactory = {
+                OkHttpClient.Builder()
+                    // Runs again for each redirect, so the headers never follow one to another site.
+                    .addNetworkInterceptor { chain ->
+                        val request = chain.request().newBuilder()
+                        servers.headersFor(chain.request().url.toString()).forEach { (name, value) -> request.header(name, value) }
+                        chain.proceed(request.build())
+                    }
+                    .build()
+            }))
+        }
+        .build()
 }
 
 val Context.talewind: TalewindApp get() = applicationContext as TalewindApp

@@ -10,6 +10,8 @@ const PLEX_TV: &str = "https://plex.tv/api/v2";
 pub(super) const CLOCK_SLACK_SECS: i64 = 45;
 /// Short of the point where Plex calls the track played and drops the place.
 const LAST_KEPT_PLACE: f64 = 0.89;
+/// Past the first minute, whose places Plex ignores.
+const SURELY_KEPT_MS: i64 = 65_000;
 const FIND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -291,17 +293,29 @@ fn place_in(tracks: &[Track]) -> Option<RemoteProgress> {
 pub(super) fn push(c: &ServerClient, book: &Book, item_id: &str) -> Result<()> {
     const LIBRARY: &str = "identifier=com.plexapp.plugins.library";
     let album = key_on(c, item_id)?;
+    let mark_all = |played: bool| -> Result<()> {
+        let verb = if played { "scrobble" } else { "unscrobble" };
+        c.send(Method::GET, &format!("/:/{verb}?key={album}&{LIBRARY}"), None)?;
+        for t in c.plex_tracks.lock().unwrap().get_mut(item_id).into_iter().flatten() {
+            t.played = played;
+        }
+        Ok(())
+    };
     if book.finished {
-        return c.send(Method::GET, &format!("/:/scrobble?key={album}&{LIBRARY}"), None);
+        return mark_all(true);
     }
     let known = c.plex_tracks.lock().unwrap().get(item_id).cloned();
     let tracks = match known {
         Some(t) => t,
         None => load(c, item_id, TIMEOUT)?,
     };
+    // Playing a finished book again: without this the tracks after the place stay marked as played.
+    if tracks.iter().all(|t| t.played) {
+        mark_all(false)?;
+    }
     let Some(i) = tracks.iter().rposition(|t| book.position_secs >= t.start_secs) else { return Err(ServerError::NotFound) };
     // The file before this one was played to its end, which a place alone doesn't say.
-    if let Some(before) = i.checked_sub(1).map(|b| &tracks[b]).filter(|b| !b.played) {
+    if let Some(before) = i.checked_sub(1).map(|b| &tracks[b]).filter(|b| !b.played || tracks.iter().all(|t| t.played)) {
         c.send(Method::GET, &format!("/:/scrobble?key={}&{LIBRARY}", encode(&before.key)), None)?;
         if let Some(t) = c.plex_tracks.lock().unwrap().get_mut(item_id).and_then(|all| all.get_mut(i - 1)) {
             t.played = true;
@@ -309,7 +323,16 @@ pub(super) fn push(c: &ServerClient, book: &Book, item_id: &str) -> Result<()> {
     }
     let t = &tracks[i];
     let ms = ((book.position_secs - t.start_secs).min(t.duration_secs * LAST_KEPT_PLACE) * 1000.0) as i64;
-    c.send(Method::GET, &format!("/:/progress?key={}&{LIBRARY}&time={}&state=stopped", encode(&t.key), ms.max(1)), None)
+    c.send(Method::GET, &format!("/:/progress?key={}&{LIBRARY}&time={}&state=stopped", encode(&t.key), ms.max(1)), None)?;
+    // Plex says yes even when the library is set not to keep places, so look once.
+    let telling = ms >= SURELY_KEPT_MS && !c.plex_keeps_places.load(Ordering::Relaxed);
+    if telling {
+        if load(c, item_id, TIMEOUT)?.get(i).is_some_and(|t| t.place_secs.is_none()) {
+            return Err(ServerError::PlaceNotKept);
+        }
+        c.plex_keeps_places.store(true, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

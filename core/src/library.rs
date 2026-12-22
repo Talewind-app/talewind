@@ -2,7 +2,7 @@
 
 use crate::servers::ServerKind;
 use rusqlite::{params, Connection};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum LibraryError {
@@ -36,6 +36,8 @@ pub struct Book {
     pub sync_pending: bool,
     /// When this book and the server last agreed on the place.
     pub last_synced_at: Option<i64>,
+    /// The folder it's in, or `None` at the top level.
+    pub folder_id: Option<i64>,
 }
 
 impl Book {
@@ -50,6 +52,16 @@ pub struct Bookmark {
     pub book_id: i64,
     pub time_secs: f64,
     pub note: Option<String>,
+    pub kind: BookmarkKind,
+}
+
+/// Who made a bookmark. The automatic ones keep the last place before a jump or a sleep timer, and
+/// each book has one of each.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum BookmarkKind {
+    User,
+    Skip,
+    Sleep,
 }
 
 #[derive(uniffi::Object)]
@@ -78,7 +90,7 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 PRAGMA foreign_keys = ON;
 ";
 
-fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<Book> {
+pub(crate) fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<Book> {
     let uri: String = r.get(3)?;
     let remote_item: Option<String> = r.get(9)?;
     let scheme = remote_item.as_ref().and_then(|_| uri.split(':').next());
@@ -96,6 +108,7 @@ fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<Book> {
         remote_item,
         sync_pending: r.get::<_, i64>(10)? != 0,
         last_synced_at: r.get(11)?,
+        folder_id: r.get(12)?,
     })
 }
 
@@ -107,10 +120,21 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             conn.execute_batch(&format!("ALTER TABLE books ADD COLUMN {name} {kind}"))?;
         }
     }
+    let has_folder: bool =
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('books') WHERE name = 'folder_id')", [], |r| r.get(0))?;
+    if !has_folder {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE books ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL;
+             ALTER TABLE bookmarks ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
-const BOOK_COLS: &str = "id, title, author, uri, duration, position, speed, finished, last_played_at, remote_item, sync_pending, last_synced_at";
+pub(crate) const BOOK_COLS: &str = "id, title, author, uri, duration, position, speed, finished, last_played_at, remote_item, sync_pending, \
+     last_synced_at, folder_id";
 
 #[uniffi::export]
 impl BookLibrary {
@@ -119,6 +143,7 @@ impl BookLibrary {
     pub fn open(path: String) -> Result<Self, LibraryError> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(crate::shelves::SCHEMA)?;
         migrate(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
@@ -172,10 +197,14 @@ impl BookLibrary {
 
     /// Saves the playback position; marks the book finished within 1 s of the end.
     pub fn save_position(&self, id: i64, position_secs: f64, duration_secs: f64, now_epoch: i64) -> Result<(), LibraryError> {
-        let finished = duration_secs > 0.0 && position_secs >= duration_secs - 1.0;
-        self.conn.lock().unwrap().execute(
-            "UPDATE books SET position = ?2, duration = CASE WHEN ?3 > 0 THEN ?3 ELSE duration END, finished = ?4, last_played_at = ?5, sync_pending = remote_item IS NOT NULL WHERE id = ?1",
-            params![id, position_secs, duration_secs, finished as i64, now_epoch],
+        // Without a duration (0), the one already saved decides: a book left at its end stays finished.
+        self.conn().execute(
+            "UPDATE books SET position = ?2,
+               duration = CASE WHEN ?3 > 0 THEN ?3 ELSE duration END,
+               finished = CASE WHEN ?3 > 0 THEN ?2 >= ?3 - 1 ELSE duration > 0 AND ?2 >= duration - 1 END,
+               last_played_at = ?4, sync_pending = remote_item IS NOT NULL
+             WHERE id = ?1",
+            params![id, position_secs, duration_secs, now_epoch],
         )?;
         Ok(())
     }
@@ -191,22 +220,57 @@ impl BookLibrary {
     }
 
     pub fn add_bookmark(&self, book_id: i64, time_secs: f64, note: Option<String>) -> Result<Bookmark, LibraryError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn();
         c.execute("INSERT INTO bookmarks (book_id, time, note) VALUES (?1, ?2, ?3)", params![book_id, time_secs, note])?;
-        Ok(Bookmark { id: c.last_insert_rowid(), book_id, time_secs, note })
+        Ok(Bookmark { id: c.last_insert_rowid(), book_id, time_secs, note, kind: BookmarkKind::User })
+    }
+
+    /// Keeps the place before a jump or a sleep timer, replacing the last one of its kind.
+    pub fn set_auto_bookmark(&self, book_id: i64, time_secs: f64, kind: BookmarkKind) -> Result<(), LibraryError> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM bookmarks WHERE book_id = ?1 AND kind = ?2 AND kind <> 0", params![book_id, kind as i64])?;
+        // A book removed while it plays takes no more bookmarks.
+        tx.execute(
+            "INSERT INTO bookmarks (book_id, time, kind) SELECT id, ?2, ?3 FROM books WHERE id = ?1",
+            params![book_id, time_secs, kind as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_bookmark_note(&self, id: i64, note: Option<String>) -> Result<(), LibraryError> {
+        self.conn().execute("UPDATE bookmarks SET note = ?2 WHERE id = ?1", params![id, note])?;
+        Ok(())
+    }
+
+    pub fn delete_bookmark(&self, id: i64) -> Result<(), LibraryError> {
+        self.conn().execute("DELETE FROM bookmarks WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     pub fn bookmarks(&self, book_id: i64) -> Result<Vec<Bookmark>, LibraryError> {
-        let c = self.conn.lock().unwrap();
-        let mut s = c.prepare("SELECT id, book_id, time, note FROM bookmarks WHERE book_id = ?1 ORDER BY time")?;
+        let c = self.conn();
+        let mut s = c.prepare("SELECT id, book_id, time, note, kind FROM bookmarks WHERE book_id = ?1 ORDER BY time")?;
         let rows = s
-            .query_map([book_id], |r| Ok(Bookmark { id: r.get(0)?, book_id: r.get(1)?, time_secs: r.get(2)?, note: r.get(3)? }))?
+            .query_map([book_id], |r| {
+                let kind = match r.get::<_, i64>(4)? {
+                    1 => BookmarkKind::Skip,
+                    2 => BookmarkKind::Sleep,
+                    _ => BookmarkKind::User,
+                };
+                Ok(Bookmark { id: r.get(0)?, book_id: r.get(1)?, time_secs: r.get(2)?, note: r.get(3)?, kind })
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 }
 
 impl BookLibrary {
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap()
+    }
+
     /// Marks `sent` as known to the server at `now`, unless the book has moved on since it was read.
     pub(crate) fn mark_synced(&self, sent: &Book, now: i64) -> Result<(), LibraryError> {
         let c = self.conn.lock().unwrap();
@@ -250,9 +314,14 @@ mod tests {
         let books = lib.books().unwrap();
         assert_eq!(books[0].title, "A");
         assert!(books[0].finished);
+        lib.save_position(a.id, 100.0, 0.0, 2).unwrap();
+        assert!(lib.book(a.id).unwrap().unwrap().finished);
         assert_eq!(resume_position(&books[0], 5.0), 0.0);
         lib.add_bookmark(a.id, 12.0, Some("x".into())).unwrap();
-        assert_eq!(lib.bookmarks(a.id).unwrap().len(), 1);
+        lib.set_auto_bookmark(a.id, 20.0, BookmarkKind::Skip).unwrap();
+        lib.set_auto_bookmark(a.id, 5.0, BookmarkKind::Skip).unwrap();
+        let marks = lib.bookmarks(a.id).unwrap();
+        assert_eq!(marks.iter().map(|m| (m.time_secs, m.kind)).collect::<Vec<_>>(), [(5.0, BookmarkKind::Skip), (12.0, BookmarkKind::User)]);
         lib.delete_book(a.id).unwrap();
         assert_eq!(lib.books().unwrap().len(), 1);
     }

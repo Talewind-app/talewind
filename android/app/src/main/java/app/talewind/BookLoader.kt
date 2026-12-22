@@ -1,0 +1,78 @@
+package app.talewind
+
+import android.content.Context
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import uniffi.talewind_core.Book
+import uniffi.talewind_core.Chapter
+import uniffi.talewind_core.ServerException
+import uniffi.talewind_core.chapterAt
+import uniffi.talewind_core.smartRewind
+
+/** A book ready for the player, with its chapters already in the library. */
+class LoadedBook(val book: Book, val items: List<MediaItem>, val startSecs: Double, val speed: Float)
+
+class SignInNeeded(server: String) : Exception("Sign in to $server to play this book.")
+
+/** Gets books ready to play, for the screens and for the player's own autoplay. */
+class BookLoader(private val context: Context) {
+    private val lib = context.library
+
+    /** Throws [ServerException] or [SignInNeeded]. Returns null if the book was removed. */
+    suspend fun load(bookId: Long): LoadedBook? = withContext(Dispatchers.IO) {
+        val book = lib.book(bookId) ?: return@withContext null
+        val itemId = book.remoteItem
+        if (itemId == null) loadLocal(book) else loadFromServer(book, itemId)
+    }
+
+    private fun loadLocal(book: Book): LoadedBook {
+        val files = lib.files(book.id)
+        // Books added before Talewind read chapters and covers.
+        if (files.size == 1 && lib.chapters(book.id).isEmpty()) {
+            Importer.readFileChapters(context, book.uri, book.durationSecs).takeIf { it.isNotEmpty() }?.let { lib.setChapters(book.id, it) }
+        }
+        if (!Covers.has(context, book.id)) files.firstOrNull()?.let { Importer.saveEmbeddedCover(context, book.id, it.uri) }
+        return ready(book, localBookItems(book, files, Covers.of(context, book)))
+    }
+
+    private suspend fun loadFromServer(book: Book, itemId: String): LoadedBook? = coroutineScope {
+        val client = context.talewind.servers.clientFor(book) ?: throw SignInNeeded(book.server?.label ?: "the server")
+        val saved = lib.chapters(book.id)
+        // The book plays without chapters if only they fail.
+        val fetched = async { runCatching { client.chapters(itemId) }.getOrDefault(emptyList()) }
+        val synced = async { try { client.syncBook(lib, book.id) } catch (e: ServerException) { lib.book(book.id) } }
+        val tracks = client.tracks(itemId)
+        val chapters = fetched.await().ifEmpty {
+            if (tracks.size > 1) tracks.mapIndexed { i, t -> Chapter("Part ${i + 1}", t.startSecs, t.durationSecs) } else emptyList()
+        }
+        if (chapters.isNotEmpty() && chapters != saved) lib.setChapters(book.id, chapters)
+        synced.await()?.let { ready(it, serverBookItems(it, tracks, client.coverUrl(itemId))) }
+    }
+
+    private fun ready(book: Book, items: List<MediaItem>): LoadedBook {
+        val prefs = context.talewind.settings.now
+        return LoadedBook(book, items, startOf(book, prefs), if (prefs.globalSpeedOn) prefs.globalSpeed else book.speed)
+    }
+
+    /** A finished book starts over; others step back a little, more after a longer break. */
+    private fun startOf(book: Book, prefs: Prefs): Double {
+        if (book.finished) return 0.0
+        val away = book.lastPlayedAt?.let { System.currentTimeMillis() / 1000.0 - it } ?: 0.0
+        val chapters = lib.chapters(book.id)
+        val chapterStart = chapterAt(chapters, book.positionSecs)?.let { chapters[it.toInt()].start } ?: 0.0
+        return book.positionSecs - smartRewind(book.positionSecs, chapterStart, away, prefs.smartRewindSecs.toDouble())
+    }
+}
+
+/** Puts a loaded book in the player and plays it. */
+fun Player.open(loaded: LoadedBook) {
+    val index = loaded.items.indexOfLast { it.startSecs <= loaded.startSecs }.coerceAtLeast(0)
+    setMediaItems(loaded.items, index, ((loaded.startSecs - loaded.items[index].startSecs) * 1000).toLong())
+    setPlaybackSpeed(loaded.speed)
+    prepare()
+    play()
+}

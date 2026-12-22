@@ -1,0 +1,334 @@
+package app.talewind
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import uniffi.talewind_core.Bookmark
+import uniffi.talewind_core.BookmarkKind
+import uniffi.talewind_core.SleepTimer
+import kotlin.math.roundToInt
+
+private enum class Panel { Chapters, Bookmarks, Speed, Sleep }
+
+/** The small player at the bottom of the other screens. Tapping it opens the full one. */
+@Composable
+fun PlayerBar(vm: PlayerViewModel, ui: PlayerUi) {
+    val book = ui.book ?: return
+    Surface(tonalElevation = 3.dp) {
+        Column(Modifier.navigationBarsPadding()) {
+            LinearProgressIndicator(
+                progress = { if (ui.durationSecs > 0) (ui.positionSecs / ui.durationSecs).toFloat().coerceIn(0f, 1f) else 0f },
+                modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+            )
+            Row(
+                Modifier.fillMaxWidth().clickable(onClickLabel = "Open player") { vm.showPlayer.value = true }.padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Cover(book, Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)))
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    val chapter = ui.chapter?.let { chapterName(ui, it) }
+                    (chapter ?: book.author)?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) }
+                }
+                SkipButton(false, vm::skipBack)
+                IconButton(onClick = vm::togglePlay) {
+                    Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (ui.isPlaying) "Pause" else "Play", Modifier.size(32.dp))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
+    val ui by vm.ui.collectAsState()
+    val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
+    val book = ui.book ?: return
+    var panel by remember { mutableStateOf<Panel?>(null) }
+    var noteFor by remember { mutableStateOf<Bookmark?>(null) }
+    val close = { vm.showPlayer.value = false }
+    BackHandler(onBack = close)
+    val view = LocalView.current
+    DisposableEffect(prefs.keepScreenOn) {
+        view.keepScreenOn = prefs.keepScreenOn
+        onDispose { view.keepScreenOn = false }
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {},
+                navigationIcon = { IconButton(onClick = close) { Icon(Icons.Default.KeyboardArrowDown, "Close player") } },
+                actions = {
+                    IconButton(onClick = { noteFor = vm.addBookmark() }) { Icon(Icons.Default.BookmarkAdd, "Add bookmark") }
+                    IconButton(onClick = { panel = Panel.Bookmarks }) { Icon(Icons.Default.Bookmarks, "Bookmarks") }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { pad ->
+        BoxWithConstraints(Modifier.padding(pad).fillMaxSize().padding(horizontal = 24.dp)) {
+            if (maxWidth > maxHeight) {
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Artwork(ui, Modifier.weight(1f).fillMaxHeight())
+                    Column(Modifier.weight(1.2f).verticalScroll(rememberScrollState())) { Details(vm, ui, prefs, onPanel = { panel = it }) }
+                }
+            } else {
+                Column {
+                    Artwork(ui, Modifier.weight(1f).fillMaxWidth())
+                    Details(vm, ui, prefs, onPanel = { panel = it })
+                }
+            }
+        }
+    }
+    panel?.let { p ->
+        ModalBottomSheet(onDismissRequest = { panel = null }) {
+            when (p) {
+                Panel.Chapters -> ChapterList(vm, ui, onDone = { panel = null })
+                Panel.Bookmarks -> BookmarkList(vm, onJump = { vm.jumpTo(it); panel = null }, onEdit = { panel = null; noteFor = it })
+                Panel.Speed -> SpeedPanel(vm, ui)
+                Panel.Sleep -> SleepPanel(vm, ui, onDone = { panel = null })
+            }
+        }
+    }
+    noteFor?.let { b ->
+        TextDialog(
+            "Bookmark at ${clock(b.timeSecs)}", "Note", b.note.orEmpty(), "Save", onDone = { noteFor = null },
+            note = "Saved. Add a note if you like.", allowEmpty = true,
+        ) { note, _ -> vm.setNote(b, note) }
+    }
+}
+
+@Composable
+private fun Artwork(ui: PlayerUi, modifier: Modifier) {
+    Box(modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+        ui.book?.let { Cover(it, Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp))) }
+    }
+}
+
+@Composable
+private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (Panel) -> Unit) {
+    val book = ui.book ?: return
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        ui.chapter?.let {
+            Text(chapterName(ui, it), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        }
+        Text(book.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        book.author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        SyncStatus(vm, book)
+        Timeline(vm, ui, prefs)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            val several = ui.chapters.size > 1
+            IconButton(onClick = vm::previousChapter, enabled = several) { Icon(Icons.Default.SkipPrevious, "Previous chapter", Modifier.size(32.dp)) }
+            SkipButton(false, vm::skipBack, big = true)
+            FilledIconButton(onClick = vm::togglePlay, modifier = Modifier.size(72.dp)) {
+                Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (ui.isPlaying) "Pause" else "Play", Modifier.size(44.dp))
+            }
+            SkipButton(true, vm::skipForward, big = true)
+            IconButton(onClick = vm::nextChapter, enabled = several && (ui.chapter ?: 0) < ui.chapters.lastIndex) {
+                Icon(Icons.Default.SkipNext, "Next chapter", Modifier.size(32.dp))
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { onPanel(Panel.Speed) }) { Text(speedText(ui.speed), Modifier.semantics { contentDescription = "Speed, ${speedText(ui.speed)}" }) }
+            TextButton(onClick = { onPanel(Panel.Sleep) }) {
+                Icon(Icons.Default.Bedtime, sleepLabel(ui.sleep))
+                sleepText(ui.sleep)?.let { Text(it, Modifier.padding(start = 6.dp).clearAndSetSemantics {}) }
+            }
+            TextButton(onClick = { onPanel(Panel.Chapters) }, enabled = ui.chapters.isNotEmpty()) {
+                Icon(Icons.AutoMirrored.Filled.List, contentDescription = null)
+                Text("Chapters", Modifier.padding(start = 6.dp))
+            }
+        }
+    }
+}
+
+/** The slider and times, over the chapter or the whole book as the person chose. */
+@Composable
+private fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs) {
+    val chapter = ui.chapter?.let(ui.chapters::getOrNull)?.takeIf { prefs.chapterContext && it.duration > 0 }
+    val start = chapter?.start ?: 0.0
+    val length = (chapter?.duration ?: ui.durationSecs).coerceAtLeast(1.0)
+    // While the slider is held it follows the finger, and the book moves once it's let go.
+    var held by remember { mutableStateOf<Float?>(null) }
+    val at = held?.toDouble() ?: (ui.positionSecs - start).coerceIn(0.0, length)
+    Slider(
+        value = at.toFloat(),
+        onValueChange = { held = it },
+        onValueChangeFinished = { held?.let { vm.jumpTo(start + it.toDouble().coerceAtMost(length - 0.05)) }; held = null },
+        valueRange = 0f..length.toFloat(),
+        modifier = Modifier.semantics {
+            contentDescription = if (chapter != null) "Place in the chapter" else "Place in the book"
+            stateDescription = "${clock(at)} of ${clock(length)}"
+        },
+    )
+    Row(Modifier.fillMaxWidth()) {
+        Text(clock(at), style = MaterialTheme.typography.bodySmall)
+        val middle = if (chapter != null) {
+            "Chapter ${ui.chapter + 1} of ${ui.chapters.size} · ${duration((ui.durationSecs - ui.positionSecs) / ui.speed)} left"
+        } else {
+            "${(100 * at / length).toInt()}%"
+        }
+        Text(middle, Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
+        Text(if (prefs.remainingTime) "-${clock((length - at) / ui.speed)}" else clock(length), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** Skips by the person's own interval, which the icon shows. */
+@Composable
+private fun SkipButton(forward: Boolean, onClick: () -> Unit, big: Boolean = false) {
+    val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
+    val secs = if (forward) prefs.skipForwardSecs else prefs.skipBackSecs
+    val icon = when (secs) {
+        5 -> if (forward) Icons.Default.Forward5 else Icons.Default.Replay5
+        10 -> if (forward) Icons.Default.Forward10 else Icons.Default.Replay10
+        30 -> if (forward) Icons.Default.Forward30 else Icons.Default.Replay30
+        else -> null
+    }
+    val label = if (forward) "Forward $secs seconds" else "Back $secs seconds"
+    IconButton(onClick = onClick, modifier = if (big) Modifier.size(56.dp) else Modifier) {
+        if (icon != null) {
+            Icon(icon, label, Modifier.size(if (big) 40.dp else 28.dp))
+        } else {
+            Text(if (forward) "+$secs" else "-$secs", Modifier.semantics { contentDescription = label }, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun ChapterList(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = ((ui.chapter ?: 0) - 2).coerceAtLeast(0))
+    PanelTitle("Chapters")
+    LazyColumn(state = list) {
+        itemsIndexed(ui.chapters) { i, c ->
+            val current = i == ui.chapter
+            ListItem(
+                modifier = Modifier.clickable(onClickLabel = "Play from here") { vm.jumpTo(c.start + 0.01); onDone() },
+                headlineContent = { Text(chapterName(ui, i), fontWeight = if (current) FontWeight.Bold else null) },
+                supportingContent = { Text("Starts at ${clock(c.start)}") },
+                leadingContent = if (current) ({ Icon(Icons.Default.PlayArrow, "Playing now") }) else ({ Spacer(Modifier.size(24.dp)) }),
+                trailingContent = { Text(clock(c.duration)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: (Bookmark) -> Unit) {
+    var marks by remember { mutableStateOf(vm.bookmarks()) }
+    PanelTitle("Bookmarks")
+    if (marks.isEmpty()) Text("No bookmarks in this book yet.", Modifier.padding(16.dp).padding(bottom = 24.dp))
+    LazyColumn {
+        items(marks, key = { it.id }) { b ->
+            val automatic = when (b.kind) {
+                BookmarkKind.USER -> null
+                BookmarkKind.SKIP -> "Before your last jump"
+                BookmarkKind.SLEEP -> "When the sleep timer was set"
+            }
+            ListItem(
+                modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(b.timeSecs) },
+                headlineContent = { Text(clock(b.timeSecs)) },
+                supportingContent = (b.note ?: automatic)?.let { { Text(it) } },
+                trailingContent = {
+                    Row {
+                        if (automatic == null) IconButton(onClick = { onEdit(b) }) { Icon(Icons.Default.Edit, "Edit note") }
+                        IconButton(onClick = { vm.deleteBookmark(b); marks = vm.bookmarks() }) { Icon(Icons.Default.Delete, "Delete bookmark") }
+                    }
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpeedPanel(vm: PlayerViewModel, ui: PlayerUi) {
+    // Steps of 0.05, without the crumbs of adding floats.
+    fun set(speed: Float) = vm.setSpeed(((speed * 20).roundToInt() / 20f).coerceIn(0.5f, 4f))
+    PanelTitle("Speed ${speedText(ui.speed)}")
+    Column(Modifier.padding(16.dp).padding(bottom = 24.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { set(ui.speed - 0.05f) }) { Icon(Icons.Default.Remove, "Slower") }
+            Slider(ui.speed, ::set, Modifier.weight(1f).semantics { contentDescription = "Speed" }, valueRange = 0.5f..4f)
+            IconButton(onClick = { set(ui.speed + 0.05f) }) { Icon(Icons.Default.Add, "Faster") }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f).forEach { s ->
+                FilterChip(selected = s == ui.speed, onClick = { set(s) }, label = { Text(speedText(s)) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepPanel(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
+    var custom by remember { mutableStateOf("") }
+    fun pick(choice: Int?) { vm.setSleep(choice); onDone() }
+    PanelTitle(sleepLabel(ui.sleep))
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).padding(bottom = 24.dp).imePadding()) {
+        if (ui.sleep != SleepTimer.Off) TextButton(onClick = { pick(null) }) { Text("Turn off") }
+        TextButton(onClick = { pick(Prefs.END_OF_CHAPTER) }) { Text(if (ui.chapters.size > 1) "End of chapter" else "End of book") }
+        listOf(5, 10, 15, 30, 45, 60).forEach { m -> TextButton(onClick = { pick(m) }) { Text(if (m == 60) "1 hour" else "$m minutes") } }
+        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                custom, { t -> custom = t.filter(Char::isDigit).take(3) },
+                label = { Text("Minutes") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.width(140.dp),
+            )
+            val minutes = custom.toIntOrNull()?.takeIf { it > 0 }
+            TextButton(enabled = minutes != null, onClick = { minutes?.let(::pick) }) { Text("Start") }
+        }
+    }
+}
+
+@Composable
+private fun PanelTitle(text: String) = Text(text, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
+
+private fun chapterName(ui: PlayerUi, index: Int) = ui.chapters.getOrNull(index)?.title?.ifBlank { null } ?: "Chapter ${index + 1}"
+
+private fun speedText(s: Float) = "%.2f".format(s).trimEnd('0').trimEnd('.', ',') + "×"
+
+private fun sleepText(s: SleepTimer) = when (s) {
+    is SleepTimer.Countdown -> clock(s.remainingSecs.toDouble())
+    SleepTimer.EndOfChapter -> "Chapter"
+    SleepTimer.Off -> null
+}
+
+private fun sleepLabel(s: SleepTimer) = when (s) {
+    is SleepTimer.Countdown -> "Sleep timer, ${s.remainingSecs.toInt() / 60 + 1} minutes left"
+    SleepTimer.EndOfChapter -> "Sleep timer, end of chapter"
+    SleepTimer.Off -> "Sleep timer"
+}
+
+fun clock(secs: Double): String {
+    val t = secs.toLong().coerceAtLeast(0)
+    return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
+}

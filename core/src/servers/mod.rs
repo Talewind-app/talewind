@@ -13,6 +13,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ureq::http::{HeaderName, HeaderValue, Method, Request, StatusCode};
@@ -78,6 +79,8 @@ pub enum ServerError {
     SessionExpired { kind: &'static str },
     #[error("Can't reach the {kind} server.")]
     Unreachable { kind: &'static str, detail: String },
+    #[error("Plex isn't keeping your place. Turn on \"Store track progress\" in the library's advanced settings in Plex.")]
+    PlaceNotKept,
     #[error("The book is no longer on the server.")]
     NotFound,
     #[error("The {kind} server refused the request ({status}).")]
@@ -292,13 +295,15 @@ pub struct ServerClient {
     store: Arc<dyn ServerSessionStore>,
     /// Plex's tracks by book, which progress is kept on.
     plex_tracks: Mutex<HashMap<String, Vec<plex::Track>>>,
+    /// Seen Plex give a place back, which it only does in libraries set up for it.
+    plex_keeps_places: AtomicBool,
 }
 
 #[uniffi::export]
 impl ServerClient {
     #[uniffi::constructor]
     pub fn new(session: ServerSession, store: Arc<dyn ServerSessionStore>) -> Self {
-        Self { agent: agent(), kind: session.kind, session: Mutex::new(session), store, plex_tracks: Mutex::default() }
+        Self { agent: agent(), kind: session.kind, session: Mutex::new(session), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
     }
 
     pub fn kind(&self) -> ServerKind {
