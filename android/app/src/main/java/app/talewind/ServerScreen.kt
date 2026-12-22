@@ -75,7 +75,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = { if (playing.book != null) PlayerBar(player, playing) },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
+        Column(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize()) {
             if (ui.busy && ui.code == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
