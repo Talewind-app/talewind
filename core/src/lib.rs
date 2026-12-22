@@ -2,6 +2,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod audiobookshelf;
 pub mod library;
 pub mod sleep_timer;
 

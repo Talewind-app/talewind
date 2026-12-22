@@ -5,15 +5,20 @@ import android.content.ComponentName
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import uniffi.talewind_core.AbsException
+import uniffi.talewind_core.AbsItem
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.resumePosition
@@ -30,47 +35,117 @@ data class PlayerUi(
 
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val lib = app.library
+    private val account = app.talewind.absAccount
     val books = MutableStateFlow(lib.books())
     private val _ui = MutableStateFlow(PlayerUi())
     val ui: StateFlow<PlayerUi> = _ui
+
+    /** Something to tell the person, shown once. */
+    val message = MutableStateFlow<String?>(null)
     private var controller: MediaController? = null
+    private var opening: Job? = null
+    private var syncing: Job? = null
 
     init {
         viewModelScope.launch {
             val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
-            controller = MediaController.Builder(app, token).buildAsync().await().also {
-                it.addListener(object : Player.Listener {
+            controller = MediaController.Builder(app, token).buildAsync().await().also { c ->
+                c.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         _ui.value = _ui.value.copy(isPlaying = isPlaying)
-                        if (!isPlaying) savePosition()
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        // The core's own words (such as an expired sign-in) are nested inside the player's error.
+                        val cause = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is AbsException }
+                        message.value = cause?.message ?: "Couldn't play this book (${error.errorCodeName})."
                     }
                 })
+                // The service may still be playing from before this screen existed.
+                c.currentMediaItem?.bookId?.let(lib::book)?.let {
+                    _ui.value = _ui.value.copy(book = it, speed = it.speed, isPlaying = c.isPlaying)
+                }
             }
+            syncWithServer()
             tickLoop()
         }
     }
 
     fun refresh() { books.value = lib.books() }
 
+    /** Trades progress with Audiobookshelf for every server book, so the library shows where you really are. */
+    fun syncWithServer() {
+        val client = account.client.value ?: return
+        val c = controller ?: return
+        if (syncing?.isActive == true) return
+        syncing = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { client.syncAll(lib, c.currentMediaItem?.bookId) }
+            } catch (e: AbsException.SessionExpired) {
+                message.value = e.message
+            } catch (e: AbsException) {
+                // Away from home, most likely: unsent progress waits for the next sync.
+            }
+            refresh()
+        }
+    }
+
+    /** Adds a book from the server to the library and plays it. */
+    fun playFromServer(item: AbsItem) {
+        val book = lib.addRemoteBook(item.id, item.title, item.author, item.durationSecs)
+        refresh()
+        play(book)
+    }
+
     fun play(book: Book) {
         val c = controller ?: return
-        if (_ui.value.book?.id == book.id) { c.play(); return }
-        savePosition()
-        val item = MediaItem.Builder()
-            .setUri(book.uri)
-            .setMediaId(book.id.toString())
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(book.title).setArtist(book.author).build())
-            .build()
-        c.setMediaItem(item, (resumePosition(book, SMART_REWIND_SECS) * 1000).toLong())
+        opening?.cancel()
+        if (_ui.value.book?.id == book.id && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
+            c.play()
+            return
+        }
+        val itemId = book.remoteItem
+        if (itemId == null) {
+            // Rows on screen can be older than the saved place.
+            val current = lib.book(book.id) ?: return
+            start(c, current, localBookItems(current))
+            return
+        }
+        val client = account.client.value
+        if (client == null) {
+            message.value = "Sign in to Audiobookshelf to play this book."
+            return
+        }
+        opening = viewModelScope.launch {
+            try {
+                val tracks = withContext(Dispatchers.IO) { client.tracks(itemId) }
+                val current = withContext(Dispatchers.IO) {
+                    try { client.syncBook(lib, book.id) } catch (e: AbsException) { lib.book(book.id) }
+                } ?: return@launch
+                start(c, current, serverBookItems(current, tracks, client.coverUrl(itemId)))
+            } catch (e: AbsException) {
+                message.value = e.message
+            }
+        }
+    }
+
+    private fun start(c: MediaController, book: Book, items: List<MediaItem>) {
+        c.setMediaItems(items)
+        c.seekToBookPosition(resumePosition(book, SMART_REWIND_SECS))
         c.setPlaybackSpeed(book.speed)
         c.prepare()
         c.play()
         _ui.value = _ui.value.copy(book = book, speed = book.speed)
+        refresh()
     }
 
-    fun togglePlay() { controller?.run { if (isPlaying) pause() else play() } }
-    fun skip(secs: Int) { controller?.run { seekTo((currentPosition + secs * 1000L).coerceAtLeast(0)) } }
-    fun seekTo(secs: Double) { controller?.seekTo((secs * 1000).toLong()) }
+    fun togglePlay() {
+        val c = controller ?: return
+        if (c.isPlaying) c.pause() else _ui.value.book?.let(::play)
+    }
+
+    fun skip(secs: Int) { controller?.run { seekToBookPosition(bookPositionSecs + secs) } }
+    fun seekTo(secs: Double) { controller?.seekToBookPosition(secs) }
 
     fun setSpeed(speed: Float) {
         controller?.setPlaybackSpeed(speed)
@@ -92,31 +167,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun delete(book: Book) { lib.deleteBook(book.id); refresh() }
 
     private suspend fun tickLoop() {
-        var n = 0
         while (true) {
             delay(1000)
             val c = controller ?: continue
-            _ui.value = _ui.value.copy(
-                positionSecs = c.currentPosition / 1000.0,
-                durationSecs = c.duration.takeIf { it > 0 }?.div(1000.0) ?: 0.0,
-            )
+            _ui.value = _ui.value.copy(positionSecs = c.bookPositionSecs, durationSecs = c.bookDurationSecs)
             if (c.isPlaying) {
                 val r = sleepTimerTick(_ui.value.sleep)
                 _ui.value = _ui.value.copy(sleep = r.state)
                 if (r.shouldPause) c.pause()
-                if (++n % 10 == 0) savePosition()
             }
         }
     }
 
-    private fun savePosition() {
-        val b = _ui.value.book ?: return
-        val c = controller ?: return
-        lib.savePosition(b.id, c.currentPosition / 1000.0, c.duration.coerceAtLeast(0) / 1000.0, System.currentTimeMillis() / 1000)
-    }
-
     override fun onCleared() {
-        savePosition()
         controller?.release()
     }
 

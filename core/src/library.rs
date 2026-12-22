@@ -27,6 +27,10 @@ pub struct Book {
     pub speed: f32,
     pub finished: bool,
     pub last_played_at: Option<i64>,
+    /// Audiobookshelf item id, for a book streamed from a server instead of a local file.
+    pub remote_item: Option<String>,
+    /// The position changed here and the server hasn't been told yet.
+    pub sync_pending: bool,
 }
 
 impl Book {
@@ -80,10 +84,27 @@ fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<Book> {
         speed: r.get(6)?,
         finished: r.get::<_, i64>(7)? != 0,
         last_played_at: r.get(8)?,
+        remote_item: r.get(9)?,
+        sync_pending: r.get::<_, i64>(10)? != 0,
     })
 }
 
-const BOOK_COLS: &str = "id, title, author, uri, duration, position, speed, finished, last_played_at";
+/// Adds the columns that databases from before Audiobookshelf support don't have.
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let has_remote: bool =
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('books') WHERE name = 'remote_item')", [], |r| r.get(0))?;
+    if !has_remote {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE books ADD COLUMN remote_item TEXT;
+             ALTER TABLE books ADD COLUMN sync_pending INTEGER NOT NULL DEFAULT 0;
+             COMMIT;",
+        )?;
+    }
+    Ok(())
+}
+
+const BOOK_COLS: &str = "id, title, author, uri, duration, position, speed, finished, last_played_at, remote_item, sync_pending";
 
 #[uniffi::export]
 impl BookLibrary {
@@ -92,6 +113,7 @@ impl BookLibrary {
     pub fn open(path: String) -> Result<Self, LibraryError> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -103,6 +125,23 @@ impl BookLibrary {
             params![title, author, uri, duration_secs],
         )?;
         Ok(c.query_row(&format!("SELECT {BOOK_COLS} FROM books WHERE uri = ?1"), [uri], row_to_book)?)
+    }
+
+    /// Adds a book streamed from Audiobookshelf, or returns the one already added for that item.
+    pub fn add_remote_book(&self, item_id: String, title: String, author: Option<String>, duration_secs: f64) -> Result<Book, LibraryError> {
+        let uri = format!("abs:{item_id}");
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "INSERT OR IGNORE INTO books (title, author, uri, duration, remote_item) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![title, author, uri, duration_secs, item_id],
+        )?;
+        Ok(c.query_row(&format!("SELECT {BOOK_COLS} FROM books WHERE uri = ?1"), [uri], row_to_book)?)
+    }
+
+    /// Forgets unsent progress, so one account's listening is never sent to another account.
+    pub fn clear_pending_sync(&self) -> Result<(), LibraryError> {
+        self.conn.lock().unwrap().execute("UPDATE books SET sync_pending = 0", [])?;
+        Ok(())
     }
 
     /// All books, most recently played first, then by title.
@@ -126,7 +165,7 @@ impl BookLibrary {
     pub fn save_position(&self, id: i64, position_secs: f64, duration_secs: f64, now_epoch: i64) -> Result<(), LibraryError> {
         let finished = duration_secs > 0.0 && position_secs >= duration_secs - 1.0;
         self.conn.lock().unwrap().execute(
-            "UPDATE books SET position = ?2, duration = CASE WHEN ?3 > 0 THEN ?3 ELSE duration END, finished = ?4, last_played_at = ?5 WHERE id = ?1",
+            "UPDATE books SET position = ?2, duration = CASE WHEN ?3 > 0 THEN ?3 ELSE duration END, finished = ?4, last_played_at = ?5, sync_pending = remote_item IS NOT NULL WHERE id = ?1",
             params![id, position_secs, duration_secs, finished as i64, now_epoch],
         )?;
         Ok(())
@@ -158,6 +197,27 @@ impl BookLibrary {
     }
 }
 
+impl BookLibrary {
+    /// Marks `sent` as known to the server, unless the book has moved on since it was read.
+    pub(crate) fn mark_synced(&self, sent: &Book) -> Result<(), LibraryError> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE books SET sync_pending = 0 WHERE id = ?1 AND position = ?2 AND last_played_at IS ?3",
+            params![sent.id, sent.position_secs, sent.last_played_at],
+        )?;
+        Ok(())
+    }
+
+    /// Takes the server's progress, unless the book was played here since `seen` was read.
+    pub(crate) fn apply_remote(&self, seen: &Book, position_secs: f64, finished: bool, played_at: i64) -> Result<(), LibraryError> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE books SET position = ?2, finished = ?3, last_played_at = ?4, sync_pending = 0
+             WHERE id = ?1 AND last_played_at IS ?5",
+            params![seen.id, position_secs, finished as i64, played_at, seen.last_played_at],
+        )?;
+        Ok(())
+    }
+}
+
 /// Where playback should resume: a finished book starts over, others rewind a little (smart rewind).
 #[uniffi::export]
 pub fn resume_position(book: &Book, rewind_secs: f64) -> f64 {
@@ -184,5 +244,42 @@ mod tests {
         assert_eq!(lib.bookmarks(a.id).unwrap().len(), 1);
         lib.delete_book(a.id).unwrap();
         assert_eq!(lib.books().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upgrades_a_database_from_before_audiobookshelf() {
+        let path = std::env::temp_dir().join(format!("talewind-migrate-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.execute("INSERT INTO books (title, uri, position) VALUES ('Old', 'u', 42)", []).unwrap();
+        }
+        for _ in 0..2 {
+            let lib = BookLibrary::open(path.to_str().unwrap().into()).unwrap();
+            let b = &lib.books().unwrap()[0];
+            assert_eq!((b.position_secs, b.remote_item.clone(), b.sync_pending), (42.0, None, false));
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn only_server_books_wait_for_sync() {
+        let lib = BookLibrary::open(":memory:".into()).unwrap();
+        let local = lib.add_book("L".into(), None, "u".into(), 100.0).unwrap();
+        let remote = lib.add_remote_book("item".into(), "R".into(), None, 100.0).unwrap();
+        assert_eq!(lib.add_remote_book("item".into(), "R".into(), None, 100.0).unwrap().id, remote.id);
+        lib.save_position(local.id, 5.0, 100.0, 1).unwrap();
+        lib.save_position(remote.id, 5.0, 100.0, 1).unwrap();
+        assert!(!lib.book(local.id).unwrap().unwrap().sync_pending);
+        let sent = lib.book(remote.id).unwrap().unwrap();
+        assert!(sent.sync_pending);
+        // Played on while the push was in flight: still waiting.
+        lib.save_position(remote.id, 15.0, 100.0, 11).unwrap();
+        lib.mark_synced(&sent).unwrap();
+        lib.apply_remote(&sent, 1.0, false, 99).unwrap();
+        let now = lib.book(remote.id).unwrap().unwrap();
+        assert!(now.sync_pending);
+        assert_eq!(now.position_secs, 15.0);
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,22 +28,48 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.SleepTimer
 
 class MainActivity : ComponentActivity() {
     private val vm: PlayerViewModel by viewModels()
+    private val abs: AbsViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { TalewindScreen(vm) } }
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { TalewindRoot(vm, abs) } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        vm.syncWithServer()
+    }
+}
+
+@Composable
+fun TalewindRoot(vm: PlayerViewModel, abs: AbsViewModel) {
+    val account = LocalContext.current.talewind.absAccount
+    val message by vm.message.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    var showServer by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(message) {
+        message?.let {
+            snackbar.showSnackbar(it)
+            vm.message.value = null
+        }
+    }
+    if (showServer) {
+        AbsScreen(abs, vm, snackbar, coverUrl = { account.client.value?.coverUrl(it) }, onBack = { showServer = false })
+    } else {
+        TalewindScreen(vm, snackbar, onOpenServer = { showServer = true })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TalewindScreen(vm: PlayerViewModel) {
+fun TalewindScreen(vm: PlayerViewModel, snackbar: SnackbarHostState, onOpenServer: () -> Unit) {
     val context = LocalContext.current
     val books by vm.books.collectAsState()
     val ui by vm.ui.collectAsState()
@@ -56,6 +83,7 @@ fun TalewindScreen(vm: PlayerViewModel) {
             TopAppBar(
                 title = { Text("Library") },
                 actions = {
+                    IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, contentDescription = "Audiobookshelf server") }
                     IconButton(onClick = { showIcons = true }) { Icon(Icons.Default.Palette, contentDescription = "App icon") }
                 },
             )
@@ -65,11 +93,12 @@ fun TalewindScreen(vm: PlayerViewModel) {
                 Icon(Icons.Default.Add, contentDescription = "Import audiobooks")
             }
         },
+        snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = { if (ui.book != null) PlayerBar(vm, ui) },
     ) { pad ->
         if (books.isEmpty()) {
             Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Tap + to import audiobooks")
+                Text("Tap + to import audiobooks, or the cloud to connect to Audiobookshelf", Modifier.padding(32.dp), textAlign = TextAlign.Center)
             }
         }
         LazyColumn(Modifier.padding(pad)) {
@@ -130,7 +159,8 @@ fun BookRow(book: Book, onPlay: () -> Unit, onDelete: () -> Unit) {
         headlineContent = { Text(book.title) },
         supportingContent = {
             Column {
-                book.author?.let { Text(it) }
+                val source = if (book.remoteItem != null) "Audiobookshelf" else null
+                listOfNotNull(book.author, source).takeIf { it.isNotEmpty() }?.let { Text(it.joinToString(" · ")) }
                 LinearProgressIndicator(progress = { progress(book) }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
             }
         },
