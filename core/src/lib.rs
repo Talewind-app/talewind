@@ -2,8 +2,8 @@
 
 uniffi::setup_scaffolding!();
 
-pub mod audiobookshelf;
 pub mod library;
+pub mod servers;
 pub mod sleep_timer;
 
 /// A chapter within a book, in seconds.

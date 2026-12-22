@@ -1,0 +1,185 @@
+//! Audiobookshelf. Servers from 2.26 hand out access tokens that last an hour plus a refresh token
+//! that changes on every use; older ones hand out one permanent token.
+
+use super::*;
+use serde_json::json;
+
+/// Refresh a token this long before it expires.
+const EXPIRY_MARGIN_SECS: i64 = 120;
+
+fn bad() -> ServerError {
+    ServerError::BadResponse { kind: ServerKind::Audiobookshelf.name() }
+}
+
+pub(super) fn sign_in(mut door: Door, username: &str, password: &str) -> Result<ServerSession> {
+    let status = door.probe("/status")?;
+    if status.get("isInit").is_none() {
+        return Err(ServerError::WrongServer { kind: door.kind.name() });
+    }
+    let methods = status["authMethods"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !methods.is_empty() && !methods.iter().any(|m| m == "local") {
+        return Err(ServerError::PasswordSignInDisabled);
+    }
+    let reply = door.post("/login", &[("x-return-tokens", "true".into())], json!({ "username": username, "password": password }))?;
+    match reply.status.as_u16() {
+        200..=299 => {}
+        401 => return Err(ServerError::BadCredentials),
+        status => return Err(ServerError::Refused { kind: door.kind.name(), status }),
+    }
+    let body: Value = serde_json::from_str(&reply.body).map_err(|_| bad())?;
+    let user = &body["user"];
+    let refresh_token = text(&user["refreshToken"]);
+    // Without a refresh token the hourly one is no use: older servers' permanent token is.
+    let access_token = match refresh_token {
+        Some(_) => text(&user["accessToken"]),
+        None => text(&user["token"]).or_else(|| text(&user["accessToken"])),
+    };
+    let mut session = door.session(
+        text(&user["id"]).ok_or_else(bad)?,
+        text(&user["username"]).unwrap_or_default(),
+        access_token.ok_or_else(bad)?,
+    );
+    session.refresh_token = refresh_token;
+    Ok(session)
+}
+
+pub(super) fn expires_soon(s: &ServerSession) -> bool {
+    token_expiry(&s.access_token).is_some_and(|exp| exp - now_secs() < EXPIRY_MARGIN_SECS)
+}
+
+pub(super) fn refresh(c: &ServerClient, s: &mut ServerSession) -> Result<()> {
+    let expired = || ServerError::SessionExpired { kind: c.kind.name() };
+    let old = s.refresh_token.clone().ok_or_else(expired)?;
+    let url = format!("{}/auth/refresh", s.server_url);
+    let reply = exchange(&c.agent, c.kind, Method::POST, &url, &s.headers, &[("x-refresh-token", old)], None, TIMEOUT)?;
+    match reply.status.as_u16() {
+        200..=299 => {}
+        401 => return Err(expired()),
+        status => return Err(ServerError::Refused { kind: c.kind.name(), status }),
+    }
+    let body: Value = serde_json::from_str(&reply.body).map_err(|_| bad())?;
+    s.access_token = text(&body["user"]["accessToken"]).ok_or_else(bad)?;
+    if let Some(r) = text(&body["user"]["refreshToken"]) {
+        s.refresh_token = Some(r);
+    }
+    c.store.save(s.clone());
+    Ok(())
+}
+
+pub(super) fn sign_out(c: &ServerClient) -> Result<()> {
+    let s = c.session.lock().unwrap().clone();
+    let mut own = own_headers(&s);
+    own.extend(s.refresh_token.clone().map(|r| ("x-refresh-token", r)));
+    exchange(&c.agent, c.kind, Method::POST, &format!("{}/logout", s.server_url), &s.headers, &own, None, TIMEOUT).map(|_| ())
+}
+
+pub(super) fn libraries(c: &ServerClient) -> Result<Vec<ServerLibrary>> {
+    let v = c.get("/api/libraries")?;
+    Ok(v["libraries"]
+        .as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .filter(|l| l["mediaType"] == "book")
+        .filter_map(|l| Some(ServerLibrary { id: text(&l["id"])?, name: text(&l["name"])? }))
+        .collect())
+}
+
+pub(super) fn items(c: &ServerClient, library: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    let v = c.get(&format!(
+        "/api/libraries/{}/items?minified=1&sort=media.metadata.title&limit={limit}&page={page}",
+        encode(library)
+    ))?;
+    let results = v["results"].as_array().ok_or_else(bad)?;
+    let total = v["total"].as_u64().unwrap_or(0);
+    Ok(ServerPage { items: books_in(results.iter()), has_more: (page as u64 + 1) * (limit as u64) < total })
+}
+
+pub(super) fn search(c: &ServerClient, library: &str, query: &str) -> Result<Vec<ServerItem>> {
+    let v = c.get(&format!("/api/libraries/{}/search?limit=50&q={}", encode(library), encode(query)))?;
+    Ok(books_in(v["book"].as_array().ok_or_else(bad)?.iter().map(|m| &m["libraryItem"])))
+}
+
+pub(super) fn in_progress(c: &ServerClient) -> Result<Vec<ServerItem>> {
+    let v = c.get("/api/me/items-in-progress?limit=25")?;
+    Ok(books_in(v["libraryItems"].as_array().ok_or_else(bad)?.iter()))
+}
+
+fn expanded(c: &ServerClient, item: &str) -> Result<Value> {
+    c.get(&format!("/api/items/{}?expanded=1", encode(item)))
+}
+
+pub(super) fn tracks(c: &ServerClient, item: &str) -> Result<Vec<ServerTrack>> {
+    let v = expanded(c, item)?;
+    let base = c.server_url();
+    let mut start = 0.0;
+    let mut tracks = Vec::new();
+    for t in v["media"]["tracks"].as_array().ok_or_else(bad)? {
+        let ino = text(&t["ino"]).ok_or_else(bad)?;
+        let duration_secs = t["duration"].as_f64().unwrap_or(0.0);
+        tracks.push(ServerTrack {
+            url: format!("{base}/api/items/{}/file/{}", encode(item), encode(&ino)),
+            start_secs: t["startOffset"].as_f64().unwrap_or(start),
+            duration_secs,
+        });
+        start += duration_secs;
+    }
+    Ok(tracks)
+}
+
+pub(super) fn chapters(c: &ServerClient, item: &str) -> Result<Vec<Chapter>> {
+    let v = expanded(c, item)?;
+    let named = |list: &Value, start: &str| -> Vec<(String, f64)> {
+        let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
+        list.iter().filter_map(|x| Some((text(&x["title"]).unwrap_or_default(), x[start].as_f64()?))).collect()
+    };
+    let media = &v["media"];
+    let mut starts = named(&media["chapters"], "start");
+    let files = media["tracks"].as_array().map_or(0, Vec::len);
+    if starts.is_empty() && files > 1 {
+        starts = named(&media["tracks"], "startOffset");
+    }
+    Ok(chapters_from_starts(starts, media["duration"].as_f64().unwrap_or(0.0)))
+}
+
+pub(super) fn progress(c: &ServerClient, item: &str) -> Result<Option<RemoteProgress>> {
+    match c.get_within(&format!("/api/me/progress/{}", encode(item)), PROGRESS_TIMEOUT) {
+        Ok(v) => Ok(Some(RemoteProgress {
+            position_secs: v["currentTime"].as_f64().unwrap_or(0.0),
+            finished: v["isFinished"].as_bool().unwrap_or(false),
+            updated_ms: v["lastUpdate"].as_i64().ok_or_else(bad)?,
+        })),
+        Err(ServerError::NotFound) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn push(c: &ServerClient, book: &Book, item: &str) -> Result<()> {
+    let mut body = json!({
+        "currentTime": book.position_secs,
+        "duration": book.duration_secs,
+        "progress": book.progress(),
+        "lastUpdate": book.last_played_at.unwrap_or_else(now_secs) * 1000,
+    });
+    // Never send `false`: for a finished book the server answers it by going back to 0:00 and
+    // ignoring currentTime. A new currentTime is enough to un-finish it.
+    if book.finished {
+        body["isFinished"] = json!(true);
+    }
+    c.send(Method::PATCH, &format!("/api/me/progress/{}", encode(item)), Some(&body))
+}
+
+/// Books with audio among the server's items (minified or expanded); ebooks and podcasts are left out.
+fn books_in<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<ServerItem> {
+    items
+        .filter(|i| i["mediaType"] == "book")
+        .filter_map(|i| {
+            let (media, meta) = (&i["media"], &i["media"]["metadata"]);
+            let duration_secs = media["duration"].as_f64().filter(|d| *d > 0.0)?;
+            let author = text(&meta["authorName"]).or_else(|| {
+                let names: Vec<_> = meta["authors"].as_array()?.iter().filter_map(|a| text(&a["name"])).collect();
+                (!names.is_empty()).then(|| names.join(", "))
+            });
+            Some(ServerItem { id: text(&i["id"])?, title: text(&meta["title"]).unwrap_or_else(|| "Untitled".into()), author, duration_secs })
+        })
+        .collect()
+}
