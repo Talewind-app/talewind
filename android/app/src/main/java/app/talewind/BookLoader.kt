@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerException
+import uniffi.talewind_core.ServerTrack
 import uniffi.talewind_core.chapterAt
 import uniffi.talewind_core.smartRewind
 
@@ -40,6 +41,8 @@ class BookLoader(private val context: Context) {
     }
 
     private suspend fun loadFromServer(book: Book, itemId: String): LoadedBook? = coroutineScope {
+        val downloaded = context.talewind.downloads.tracks(book.id)
+        if (downloaded != null) return@coroutineScope loadDownloaded(book, downloaded)
         val client = context.talewind.servers.clientFor(book) ?: throw SignInNeeded(book.server?.label ?: "the server")
         val saved = lib.chapters(book.id)
         // The book plays without chapters if only they fail.
@@ -50,7 +53,15 @@ class BookLoader(private val context: Context) {
             if (tracks.size > 1) tracks.mapIndexed { i, t -> Chapter("Part ${i + 1}", t.startSecs, t.durationSecs) } else emptyList()
         }
         if (chapters.isNotEmpty() && chapters != saved) lib.setChapters(book.id, chapters)
+        context.talewind.downloads.requestWhilePlaying(book)
         synced.await()?.let { ready(it, serverBookItems(it, tracks, client.coverUrl(itemId))) }
+    }
+
+    /** Plays from the phone, after asking the server for a newer place if it can be reached. */
+    private fun loadDownloaded(book: Book, tracks: List<ServerTrack>): LoadedBook? {
+        val client = context.talewind.servers.clientFor(book)
+        val current = (try { client?.syncBook(lib, book.id) } catch (e: ServerException) { null }) ?: lib.book(book.id) ?: return null
+        return ready(current, serverBookItems(current, tracks, Covers.of(context, current)))
     }
 
     private fun ready(book: Book, items: List<MediaItem>): LoadedBook {

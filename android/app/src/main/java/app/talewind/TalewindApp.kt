@@ -23,6 +23,8 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
 
     lateinit var settings: Settings
         private set
+    lateinit var downloads: Downloads
+        private set
     val loader by lazy { BookLoader(this) }
 
     /** The sleep timer. The player service counts it down, so it works with the screen closed. */
@@ -44,22 +46,23 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         library = BookLibrary.open(getDatabasePath("library.db").also { it.parentFile?.mkdirs() }.path)
         servers = ServerAccounts(this)
         settings = Settings(this)
+        downloads = Downloads(this)
     }
 
-    /** Covers on a server need the same sign-in and headers as everything else there. */
+    /** For everything fetched from a server outside the core and the player: covers and downloads. */
+    val http by lazy {
+        OkHttpClient.Builder()
+            // Runs again for each redirect, so the headers never follow one to another site.
+            .addNetworkInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                servers.headersFor(chain.request().url.toString()).forEach { (name, value) -> request.header(name, value) }
+                chain.proceed(request.build())
+            }
+            .build()
+    }
+
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
-        .components {
-            add(OkHttpNetworkFetcherFactory(callFactory = {
-                OkHttpClient.Builder()
-                    // Runs again for each redirect, so the headers never follow one to another site.
-                    .addNetworkInterceptor { chain ->
-                        val request = chain.request().newBuilder()
-                        servers.headersFor(chain.request().url.toString()).forEach { (name, value) -> request.header(name, value) }
-                        chain.proceed(request.build())
-                    }
-                    .build()
-            }))
-        }
+        .components { add(OkHttpNetworkFetcherFactory(callFactory = { http })) }
         .build()
 }
 

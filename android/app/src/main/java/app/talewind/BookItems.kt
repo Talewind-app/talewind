@@ -26,7 +26,7 @@ fun localBookItems(book: Book, files: List<AudioFile>, coverUrl: String?): List<
     return files.map { f -> bookItem(book, f.uri, start, total, coverUrl).also { start += f.durationSecs } }
 }
 
-fun serverBookItems(book: Book, tracks: List<ServerTrack>, coverUrl: String): List<MediaItem> {
+fun serverBookItems(book: Book, tracks: List<ServerTrack>, coverUrl: String?): List<MediaItem> {
     val total = tracks.last().let { it.startSecs + it.durationSecs }
     return tracks.map { bookItem(book, it.url, it.startSecs, total, coverUrl) }
 }

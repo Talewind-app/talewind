@@ -1,0 +1,193 @@
+package app.talewind
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.pm.ServiceInfo
+import androidx.core.app.NotificationCompat
+import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.Request
+import uniffi.talewind_core.Book
+import uniffi.talewind_core.ServerException
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+
+/** Downloads the waiting books one after another, in the background and with the app closed. */
+class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    private val app = context.talewind
+    private val downloads = app.downloads
+
+    /** Something a retry won't fix. The message is for the person. */
+    private class GiveUp(message: String) : Exception(message)
+
+    override suspend fun doWork(): Result = oneAtATime.withLock {
+        withContext(Dispatchers.IO) {
+            while (true) {
+                val id = downloads.next() ?: break
+                val book = app.library.book(id)
+                if (book == null) {
+                    downloads.forget(id)
+                    continue
+                }
+                try {
+                    // Android can refuse this when the app isn't open. The download goes on, in shorter turns.
+                    runCatching { setForeground(info(book.title, 0f)) }
+                    download(book)
+                    if (downloads.isWanted(id)) downloads.finish(id)
+                } catch (e: CancellationException) {
+                    if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
+                    throw e
+                } catch (e: GiveUp) {
+                    downloads.fail(id, e.message.orEmpty())
+                } catch (e: ServerException.Unreachable) {
+                    if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
+                    return@withContext Result.retry()
+                } catch (e: ServerException) {
+                    downloads.fail(id, e.message.orEmpty())
+                } catch (e: IOException) {
+                    // The core's own words, such as an expired sign-in, come wrapped.
+                    val cause = e.cause as? ServerException
+                    if (cause != null && cause !is ServerException.Unreachable) {
+                        downloads.fail(id, cause.message.orEmpty())
+                    } else {
+                        if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
+                        return@withContext Result.retry()
+                    }
+                }
+            }
+            Result.success()
+        }
+    }
+
+    private suspend fun download(book: Book) {
+        val client = app.servers.clientFor(book) ?: throw GiveUp("Sign in to ${book.server?.label} to download this book.")
+        val item = book.remoteItem ?: throw GiveUp("This book isn't on a server.")
+        downloads.set(book.id, DownloadState.Running(0f))
+        // Kept with the book, so it has its chapters offline even if it was never played.
+        if (app.library.chapters(book.id).isEmpty()) {
+            runCatching { client.chapters(item) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { app.library.setChapters(book.id, it) }
+        }
+        val tracks = client.tracks(item)
+        downloads.saveTracks(book.id, tracks)
+        // Time stands in for size, which isn't known for later files. Files without a length count alike.
+        val lengths = tracks.map { if (it.durationSecs > 0) it.durationSecs else 1.0 }
+        var before = 0.0
+        tracks.forEachIndexed { i, t ->
+            val file = File(downloads.dir(book.id), "$i")
+            if (!file.exists()) fetch(t.url, file) { part -> progress(book, ((before + part * lengths[i]) / lengths.sum()).toFloat()) }
+            before += lengths[i]
+        }
+    }
+
+    private suspend fun fetch(url: String, file: File, onProgress: (Double) -> Unit) = coroutineScope {
+        val part = File(file.path + ".part")
+        val version = File(file.path + ".version")
+        val have = part.length()
+        val request = Request.Builder().url(url).header("Accept-Encoding", "identity")
+        if (have > 0) {
+            request.header("Range", "bytes=$have-")
+            // If the file was replaced on the server, it starts over instead of joining two halves.
+            if (version.exists()) request.header("If-Range", version.readText())
+        }
+        val call = app.http.newCall(request.build())
+        // Reading blocks, so stopping the download has to close the connection under it.
+        val stop = launch { try { awaitCancellation() } finally { call.cancel() } }
+        try {
+            call.execute().use { response ->
+                if (response.code == 416) {
+                    part.delete()
+                    throw IOException("The file changed")
+                }
+                if (response.code == 404) throw GiveUp("The book is no longer on the server.")
+                if (response.code in 400..499 && response.code != 408 && response.code != 429) throw GiveUp("The server refused the download (${response.code}).")
+                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                val resumed = response.code == 206
+                val done = if (resumed) have else 0
+                val body = response.body ?: throw IOException("No answer")
+                val total = body.contentLength().takeIf { it >= 0 }?.plus(done)
+                if (total != null && total - done > file.parentFile!!.usableSpace - ROOM_LEFT) throw GiveUp("There isn't enough space on your phone.")
+                if (!resumed) {
+                    val v = response.header("Last-Modified") ?: response.header("ETag")
+                    if (v != null) version.writeText(v) else version.delete()
+                }
+                var written = done
+                FileOutputStream(part, resumed).use { out ->
+                    val input = body.byteStream()
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                        written += n
+                        if (total != null && total > 0) onProgress(written.toDouble() / total)
+                    }
+                    out.fd.sync()
+                }
+                if (total != null && written != total) throw IOException("Cut off")
+                if (!part.renameTo(file)) throw IOException("Couldn't keep the file")
+                version.delete()
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive() // A stopped download fails like a lost connection.
+            throw e
+        } finally {
+            stop.cancel()
+        }
+    }
+
+    private var shownAt = 0L
+
+    private fun progress(book: Book, fraction: Float) {
+        val now = System.currentTimeMillis()
+        if (now - shownAt < 1000 || !downloads.isWanted(book.id)) return
+        shownAt = now
+        downloads.set(book.id, DownloadState.Running(fraction))
+        // Without permission for notifications the library still shows it.
+        runCatching { app.getSystemService(NotificationManager::class.java).notify(NOTIFICATION, info(book.title, fraction).notification) }
+    }
+
+    override suspend fun getForegroundInfo() = info("", 0f)
+
+    private fun info(title: String, fraction: Float): ForegroundInfo {
+        app.getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW))
+        val percent = (fraction * 100).toInt()
+        val notification = NotificationCompat.Builder(app, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Downloading $title")
+            .setContentText("$percent%")
+            .setProgress(100, percent, false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .apply {
+                app.packageManager.getLaunchIntentForPackage(app.packageName)?.let {
+                    setContentIntent(PendingIntent.getActivity(app, 0, it, PendingIntent.FLAG_IMMUTABLE))
+                }
+            }
+            .build()
+        return ForegroundInfo(NOTIFICATION, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+
+    private companion object {
+        /** A replaced worker can still be stopping when the next one starts. */
+        val oneAtATime = Mutex()
+        const val CHANNEL = "downloads"
+        const val NOTIFICATION = 4001
+        const val ROOM_LEFT = 200L * 1024 * 1024
+    }
+}

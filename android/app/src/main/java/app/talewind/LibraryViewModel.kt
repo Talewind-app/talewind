@@ -118,6 +118,16 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
         changed()
     }
 
+    fun download() {
+        _ui.value.selectedBooks.filter { it.server != null }.forEach { app.talewind.downloads.request(it.id) }
+        clearSelection()
+    }
+
+    fun removeDownloads() {
+        _ui.value.books.forEach(app.talewind.downloads::remove)
+        clearSelection()
+    }
+
     fun setFinished(finished: Boolean) = onBooks { lib.setFinished(it, finished, System.currentTimeMillis() / 1000) }
     fun jumpToStart() = onBooks { lib.jumpToStart(it, System.currentTimeMillis() / 1000) }
 
@@ -176,9 +186,9 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Removes the selection. `withContents` says whether books inside the selected folders go too. */
     fun deleteSelection(withContents: Boolean) {
         val s = _ui.value
-        s.books.forEach { app.talewind.unloadBook?.invoke(it); lib.deleteBook(it); Covers.delete(app, it) }
+        s.books.forEach { app.talewind.unloadBook?.invoke(it); lib.deleteBook(it); Covers.delete(app, it); app.talewind.downloads.forget(it) }
         s.folders.forEach { f ->
-            lib.deleteFolder(f, withContents).forEach { app.talewind.unloadBook?.invoke(it); Covers.delete(app, it) }
+            lib.deleteFolder(f, withContents).forEach { app.talewind.unloadBook?.invoke(it); Covers.delete(app, it); app.talewind.downloads.forget(it) }
         }
         clearSelection()
         changed()
