@@ -1,0 +1,402 @@
+package app.talewind
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import uniffi.talewind_core.Book
+import uniffi.talewind_core.BookFilter
+import uniffi.talewind_core.Folder
+import uniffi.talewind_core.SortBy
+
+private val sortNames = listOf(
+    SortBy.RECENT to "Most recent", SortBy.TITLE to "Title", SortBy.AUTHOR to "Author",
+    SortBy.ADDED to "Newest in library", SortBy.DURATION to "Longest",
+)
+private val filterNames = listOf(
+    BookFilter.ALL to "All", BookFilter.IN_PROGRESS to "In progress", BookFilter.NOT_STARTED to "Not started", BookFilter.FINISHED to "Finished",
+)
+
+/** What the library screen is asking about. */
+private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LibraryScreen(
+    library: LibraryViewModel,
+    player: PlayerViewModel,
+    snackbar: SnackbarHostState,
+    onOpenServer: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val ui by library.ui.collectAsState()
+    val playing by player.ui.collectAsState()
+    val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
+    var ask by remember { mutableStateOf<Ask?>(null) }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) library.importFiles(it) }
+    val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(library::importFolder) }
+    BackHandler(enabled = ui.selecting || ui.query != null || ui.folder != null, onBack = library::back)
+
+    Scaffold(
+        topBar = {
+            when {
+                ui.selecting -> SelectionBar(ui, library, onAsk = { ask = it })
+                ui.query != null -> SearchBar(ui.query.orEmpty(), library)
+                else -> TopAppBar(
+                    title = { Text(ui.folder?.name ?: "Library", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = {
+                        if (ui.folder != null) IconButton(onClick = library::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    },
+                    actions = {
+                        IconButton(onClick = { library.search("") }) { Icon(Icons.Default.Search, "Search") }
+                        SortMenu(ui.sort, prefs.grid, library)
+                        IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Audiobookshelf server") }
+                        IconButton(onClick = onOpenSettings) { Icon(Icons.Default.Settings, "Settings") }
+                    },
+                )
+            }
+        },
+        floatingActionButton = {
+            if (!ui.selecting) {
+                Box {
+                    var open by remember { mutableStateOf(false) }
+                    FloatingActionButton(onClick = { open = true }) { Icon(Icons.Default.Add, "Add") }
+                    DropdownMenu(open, onDismissRequest = { open = false }) {
+                        MenuItem("Add files", Icons.Default.AudioFile) { open = false; files.launch(arrayOf("audio/*", "video/mp4")) }
+                        MenuItem("Add a folder", Icons.Default.DriveFolderUpload) { open = false; tree.launch(null) }
+                        MenuItem("New library folder", Icons.Default.CreateNewFolder) { open = false; ask = Ask.NewFolder }
+                    }
+                }
+            }
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = { if (playing.book != null) PlayerBar(player, playing) },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            ui.importing?.let {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Importing… $it", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                filterNames.forEach { (f, name) -> FilterChip(selected = ui.filter == f, onClick = { library.filter(f) }, label = { Text(name) }) }
+            }
+            if (ui.shelf.books.isEmpty() && ui.shelf.folders.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val plain = ui.query.isNullOrBlank() && ui.filter == BookFilter.ALL
+                    Text(
+                        when {
+                            !plain -> "No books found"
+                            ui.folder != null -> "This folder is empty"
+                            else -> "Tap + to add audiobooks, or the cloud to connect to Audiobookshelf"
+                        },
+                        Modifier.padding(32.dp), textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                val onBook = { b: Book -> if (ui.selecting) library.toggle(b) else player.play(b) }
+                val onFolder = { f: Folder -> if (ui.selecting) library.toggle(f) else library.openFolder(f) }
+                // Room to scroll the last row clear of the + button.
+                val room = PaddingValues(bottom = 88.dp)
+                if (prefs.grid) {
+                    LazyVerticalGrid(GridCells.Adaptive(150.dp), contentPadding = room, modifier = Modifier.fillMaxSize()) {
+                        items(ui.shelf.folders, key = { "f${it.id}" }) { FolderItem(it, true, it.id in ui.folders, { onFolder(it) }, { library.toggle(it) }) }
+                        items(ui.shelf.books, key = { "b${it.id}" }) { BookItem(it, true, it.id in ui.books, { onBook(it) }, { library.toggle(it) }) }
+                    }
+                } else {
+                    LazyColumn(contentPadding = room, modifier = Modifier.fillMaxSize()) {
+                        items(ui.shelf.folders, key = { "f${it.id}" }) { FolderItem(it, false, it.id in ui.folders, { onFolder(it) }, { library.toggle(it) }) }
+                        items(ui.shelf.books, key = { "b${it.id}" }) { BookItem(it, false, it.id in ui.books, { onBook(it) }, { library.toggle(it) }) }
+                    }
+                }
+            }
+        }
+    }
+    ask?.let { Question(it, ui, library, onDone = { ask = null }) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SearchBar(query: String, library: LibraryViewModel) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    TopAppBar(
+        title = {
+            TextField(
+                value = query,
+                onValueChange = library::search,
+                placeholder = { Text("Title or author") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        navigationIcon = { IconButton(onClick = { library.search(null) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search") } },
+    )
+}
+
+@Composable
+private fun SortMenu(sort: SortBy, grid: Boolean, library: LibraryViewModel) {
+    val settings = LocalContext.current.talewind.settings
+    Box {
+        var open by remember { mutableStateOf(false) }
+        IconButton(onClick = { open = true }) { Icon(Icons.Default.SwapVert, "Sort and layout") }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            sortNames.forEach { (by, name) ->
+                MenuItem(name, if (by == sort) Icons.Default.Check else null) { open = false; library.sort(by) }
+            }
+            HorizontalDivider()
+            MenuItem("List", if (!grid) Icons.Default.Check else null) { open = false; settings.update { it.copy(grid = false) } }
+            MenuItem("Grid", if (grid) Icons.Default.Check else null) { open = false; settings.update { it.copy(grid = true) } }
+        }
+    }
+}
+
+@Composable
+fun MenuItem(text: String, icon: ImageVector?, enabled: Boolean = true, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text) },
+        // An empty icon keeps the names lined up.
+        leadingIcon = { if (icon != null) Icon(icon, contentDescription = null) else Spacer(Modifier.size(24.dp)) },
+        enabled = enabled,
+        onClick = onClick,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) -> Unit) {
+    val count = ui.books.size + ui.folders.size
+    val book = ui.selectedBooks.singleOrNull()?.takeIf { ui.folders.isEmpty() }
+    TopAppBar(
+        title = { Text("$count selected") },
+        navigationIcon = { IconButton(onClick = library::clearSelection) { Icon(Icons.Default.Close, "Clear selection") } },
+        actions = {
+            IconButton(onClick = { onAsk(Ask.Move) }) { Icon(Icons.AutoMirrored.Filled.DriveFileMove, "Move") }
+            IconButton(onClick = { onAsk(Ask.Delete) }) { Icon(Icons.Default.Delete, "Remove") }
+            Box {
+                var open by remember { mutableStateOf(false) }
+                fun then(action: () -> Unit) = { open = false; action() }
+                IconButton(onClick = { open = true }) { Icon(Icons.Default.MoreVert, "More") }
+                DropdownMenu(open, onDismissRequest = { open = false }) {
+                    if (ui.folders.isEmpty()) {
+                        if (ui.selectedBooks.any { !it.finished }) MenuItem("Mark as finished", Icons.Default.Done, onClick = then { library.setFinished(true) })
+                        if (ui.selectedBooks.any { it.finished }) MenuItem("Mark as unfinished", Icons.Default.RemoveDone, onClick = then { library.setFinished(false) })
+                        MenuItem("Jump to start", Icons.Default.RestartAlt, onClick = then { library.jumpToStart() })
+                    }
+                    if (count == 1) MenuItem("Edit details", Icons.Default.Edit, onClick = then { onAsk(Ask.Rename) })
+                    MenuItem("Put in a new folder", Icons.Default.CreateNewFolder, onClick = then { onAsk(Ask.FolderForSelection) })
+                    if (ui.books.size > 1 && ui.folders.isEmpty() && ui.selectedBooks.all { it.remoteItem == null }) {
+                        MenuItem("Combine into one book", Icons.Default.MergeType, onClick = then { onAsk(Ask.Combine) })
+                    }
+                    if (book?.isVolume == true) MenuItem("Split into a folder", Icons.Default.CallSplit, onClick = then { library.splitVolume(book) })
+                    MenuItem("Select all", Icons.Default.SelectAll, onClick = then { library.selectAll() })
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun Question(ask: Ask, ui: LibraryUi, library: LibraryViewModel, onDone: () -> Unit) {
+    when (ask) {
+        Ask.NewFolder -> TextDialog("New folder", "Name", "", "Create", onDone) { name, _ -> library.createFolder(name, withSelection = false) }
+        Ask.FolderForSelection -> TextDialog("Put in a new folder", "Name", "", "Create", onDone) { name, _ -> library.createFolder(name, withSelection = true) }
+        Ask.Combine -> TextDialog(
+            "Combine into one book", "Title", ui.selectedBooks.firstOrNull()?.title.orEmpty(), "Combine", onDone,
+            note = "They play in the order shown in the list, each as its own chapter.",
+        ) { title, _ -> library.combine(title) }
+        Ask.Rename -> {
+            val book = ui.selectedBooks.firstOrNull()
+            val folder = ui.selectedFolders.firstOrNull()
+            if (book != null) {
+                TextDialog("Edit details", "Title", book.title, "Save", onDone, second = "Author", secondValue = book.author.orEmpty()) { title, author -> library.rename(book, title, author) }
+            } else if (folder != null) {
+                TextDialog("Rename folder", "Name", folder.name, "Save", onDone) { name, _ -> library.rename(folder, name) }
+            } else {
+                onDone()
+            }
+        }
+        Ask.Move -> {
+            val folders = remember { library.folderPaths().filter { it.id !in ui.folders } }
+            AlertDialog(
+                onDismissRequest = onDone,
+                title = { Text("Move to") },
+                text = {
+                    LazyColumn {
+                        item { TextButton(onClick = { library.moveSelection(null); onDone() }) { Text("Library") } }
+                        items(folders, key = { it.id }) { f -> TextButton(onClick = { library.moveSelection(f.id); onDone() }) { Text(f.name) } }
+                    }
+                },
+                confirmButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+            )
+        }
+        Ask.Delete -> {
+            val what = if (ui.folders.isNotEmpty()) "Remove from the library?" else if (ui.books.size == 1) "Remove “${ui.selectedBooks.firstOrNull()?.title}”?" else "Remove ${ui.books.size} books?"
+            val filled = ui.selectedFolders.any { it.bookCount > 0u }
+            AlertDialog(
+                onDismissRequest = onDone,
+                title = { Text(what) },
+                text = { Text("Your place and bookmarks go too. The audio files stay on your phone.") },
+                confirmButton = {
+                    Row {
+                        if (filled) TextButton(onClick = { library.deleteSelection(withContents = false); onDone() }) { Text("Folder only") }
+                        TextButton(onClick = { library.deleteSelection(withContents = true); onDone() }) { Text(if (filled) "Everything" else "Remove") }
+                    }
+                },
+                dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+            )
+        }
+    }
+}
+
+/** Asks for a line of text, or two. Confirms only with something in the first. */
+@Composable
+fun TextDialog(
+    title: String,
+    label: String,
+    value: String,
+    confirm: String,
+    onDone: () -> Unit,
+    note: String? = null,
+    second: String? = null,
+    secondValue: String = "",
+    allowEmpty: Boolean = false,
+    onConfirm: (String, String) -> Unit,
+) {
+    var text by remember { mutableStateOf(value) }
+    var other by remember { mutableStateOf(secondValue) }
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                note?.let { Text(it) }
+                OutlinedTextField(text, { text = it }, label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+                second?.let { OutlinedTextField(other, { other = it }, label = { Text(it) }, modifier = Modifier.fillMaxWidth()) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = allowEmpty || text.isNotBlank(), onClick = { onDone(); onConfirm(text.trim(), other.trim()) }) { Text(confirm) }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun FolderItem(f: Folder, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val count = if (f.bookCount == 1u) "1 book" else "${f.bookCount} books"
+    LibraryItem(f.name, count, f.progress.toFloat(), false, grid, selected, onClick, onLongClick) { m ->
+        Box(m.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Folder, "Folder", tint = MaterialTheme.colorScheme.onSecondaryContainer)
+        }
+    }
+}
+
+@Composable
+private fun BookItem(b: Book, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val left = if (b.finished) "Finished" else if (b.positionSecs >= 1) "${duration(b.durationSecs - b.positionSecs)} left" else duration(b.durationSecs)
+    val source = if (b.remoteItem != null) "Audiobookshelf" else null
+    LibraryItem(b.title, listOfNotNull(b.author, left, source).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick) { m -> Cover(b, m) }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LibraryItem(
+    title: String,
+    details: String,
+    progress: Float,
+    finished: Boolean,
+    grid: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    cover: @Composable (Modifier) -> Unit,
+) {
+    val color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
+    val touch = Modifier
+        .combinedClickable(onClick = onClick, onLongClickLabel = "Select", onLongClick = onLongClick)
+        .semantics { this.selected = selected }
+    val bar = @Composable {
+        if (progress > 0 && !finished) {
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).semantics { contentDescription = "${(progress * 100).toInt()} percent listened" },
+            )
+        }
+    }
+    if (grid) {
+        Column(Modifier.padding(6.dp).clip(RoundedCornerShape(10.dp)).background(color).then(touch).padding(6.dp)) {
+            cover(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
+            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
+            Text(details, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            bar()
+        }
+    } else {
+        ListItem(
+            modifier = touch,
+            colors = ListItemDefaults.colors(containerColor = color),
+            leadingContent = { cover(Modifier.size(56.dp).clip(RoundedCornerShape(6.dp))) },
+            headlineContent = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            supportingContent = {
+                Column {
+                    Text(details)
+                    bar()
+                }
+            },
+            trailingContent = if (selected) ({ Icon(Icons.Default.CheckCircle, contentDescription = null) }) else null,
+        )
+    }
+}
+
+/** The book's cover, over a plain one that shows while it loads or when there is none. */
+@Composable
+fun Cover(book: Book, modifier: Modifier) {
+    val context = LocalContext.current
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+        Icon(Icons.Default.Headphones, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        AsyncImage(
+            model = remember(book) { Covers.of(context, book) },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+private fun progress(b: Book) = if (b.durationSecs <= 0) 0f else (b.positionSecs / b.durationSecs).toFloat().coerceIn(0f, 1f)
+
+fun duration(secs: Double): String {
+    val minutes = (secs / 60).toLong().coerceAtLeast(0)
+    return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
+}

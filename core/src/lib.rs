@@ -3,7 +3,9 @@
 uniffi::setup_scaffolding!();
 
 pub mod audiobookshelf;
+pub mod chapters;
 pub mod library;
+pub mod shelves;
 pub mod sleep_timer;
 
 /// A chapter within a book, in seconds.
@@ -14,13 +16,14 @@ pub struct Chapter {
     pub duration: f64,
 }
 
-/// Returns the index of the chapter containing `time`.
+/// Returns the index of the chapter playing at `time`: the last one that has started. `None` only
+/// without chapters.
 #[uniffi::export]
 pub fn chapter_at(chapters: &[Chapter], time: f64) -> Option<u32> {
-    chapters
-        .iter()
-        .position(|c| time >= c.start && time < c.start + c.duration)
-        .map(|i| i as u32)
+    if chapters.is_empty() {
+        return None;
+    }
+    Some(chapters.iter().rposition(|c| time >= c.start).unwrap_or(0) as u32)
 }
 
 #[cfg(test)]
@@ -34,6 +37,7 @@ mod tests {
             Chapter { title: "2".into(), start: 10.0, duration: 10.0 },
         ];
         assert_eq!(chapter_at(&ch, 10.0), Some(1));
-        assert_eq!(chapter_at(&ch, 25.0), None);
+        assert_eq!(chapter_at(&ch, 25.0), Some(1));
+        assert_eq!(chapter_at(&[], 25.0), None);
     }
 }

@@ -9,9 +9,9 @@ Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer
 - `android/`: Kotlin + Jetpack Compose app, Media3 ExoPlayer for playback.
 
 ## Roadmap
-1. Local player MVP: import, library, playback, chapters, bookmarks, sleep timer.
+1. Local player: import (files, folders, multi-file books), folders, chapters, bookmarks, sleep timer, speed, autoplay. In.
 2. Servers: Audiobookshelf (browse, stream, two-way progress) is in; offline downloads, Plex and Jellyfin come next.
-3. Widgets, Android Auto, Wear OS.
+3. Manual ordering, shake to resume, listening stats, widgets, Android Auto, Wear OS.
 4. Optional cloud sync and in-app purchase (own backend).
 5. iPhone app on the same core.
 

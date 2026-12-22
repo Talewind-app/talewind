@@ -65,7 +65,8 @@ impl Fake {
                     "media": { "duration": 5, "metadata": { "title": "X", "authors": [{ "name": "A" }, { "name": "B" }] } } } }] }))
             }
             ("GET", "/api/items/b1") => (200, json!({ "media": { "tracks": [
-                { "ino": "11", "startOffset": 0, "duration": 60.0 }, { "ino": "12", "startOffset": 60.0, "duration": 40.0 }] } })),
+                { "ino": "11", "startOffset": 0, "duration": 60.0 }, { "ino": "12", "startOffset": 60.0, "duration": 40.0 }],
+                "chapters": [{ "id": 0, "start": 0, "end": 30.5, "title": "One" }, { "id": 1, "start": 30.5, "end": 100, "title": "Two" }] } })),
             ("GET", p) if p.starts_with("/api/me/progress/") => match self.progress.get(&p[17..]) {
                 Some(v) => (200, v.clone()),
                 None => (404, Value::Null),
@@ -155,6 +156,8 @@ fn browses_and_finds_the_files() {
     assert!(!c.items("l1".into(), 1, 2).unwrap().has_more);
     assert_eq!(c.search("l1".into(), "a+b &c".into()).unwrap()[0].author.as_deref(), Some("A, B"));
 
+    let chapters = c.chapters("b1".into()).unwrap();
+    assert_eq!(chapters[1], Chapter { title: "Two".into(), start: 30.5, duration: 69.5 });
     let tracks = c.tracks("b1".into()).unwrap();
     assert!(tracks[1].url.ends_with("/api/items/b1/file/12"));
     assert!(c.owns_url(tracks[1].url.clone()));

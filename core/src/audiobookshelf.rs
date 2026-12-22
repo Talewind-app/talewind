@@ -4,6 +4,7 @@
 //! an hour plus a refresh token that changes on every use; older ones hand out one permanent token.
 
 use crate::library::{Book, BookLibrary, LibraryError};
+use crate::Chapter;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
 use std::net::IpAddr;
@@ -255,6 +256,20 @@ impl AbsClient {
             start += duration_secs;
         }
         if tracks.is_empty() { Err(AbsError::NotFound) } else { Ok(tracks) }
+    }
+
+    /// The book's chapters, over the whole book.
+    pub fn chapters(&self, item_id: String) -> Result<Vec<Chapter>, AbsError> {
+        let v = self.get(&format!("/api/items/{}?expanded=1", encode(&item_id)))?;
+        Ok(v["media"]["chapters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                let (start, end) = (c["start"].as_f64()?, c["end"].as_f64()?);
+                Some(Chapter { title: c["title"].as_str().unwrap_or_default().trim().to_owned(), start, duration: (end - start).max(0.0) })
+            })
+            .collect())
     }
 
     /// Settles one book with the server and returns it as it now stands. Progress made here that the
