@@ -50,6 +50,10 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
     val accounts = LocalContext.current.talewind.servers
     val clients by accounts.clients.collectAsState()
     val playing by player.ui.collectAsState()
+    val app = LocalContext.current.talewind
+    val changes by app.libraryChanges.collectAsState()
+    // The library's number for each of this server's books that's already in it.
+    val library = remember(changes, ui.kind) { app.library.books().filter { it.server == ui.kind }.associate { it.remoteItem to it.id } }
     var confirmSignOut by remember { mutableStateOf(false) }
     var editHeaders by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
@@ -87,7 +91,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
                 }
             }
             if (ui.signedIn) {
-                Browser(ui, servers, coverUrl = { clients[ui.kind]?.coverUrl(it) }, onPlay = { player.playFromServer(ui.kind, it) })
+                Browser(ui, servers, coverUrl = { clients[ui.kind]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.kind, it) }, onDownload = { player.downloadFromServer(ui.kind, it) })
             } else {
                 key(ui.kind) { SignInForm(ui, servers, onSignedIn = { player.syncWithServers() }) }
             }
@@ -209,7 +213,7 @@ private fun CodeCard(kind: ServerKind, code: String, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -> String?, onPlay: (ServerItem) -> Unit) {
+private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
     if (ui.libraries.size > 1) {
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -242,14 +246,14 @@ private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -
         val results = ui.results
         if (results != null) {
             if (results.isEmpty()) item { Text("No books found", Modifier.padding(16.dp)) }
-            books("result", results, coverUrl, onPlay)
+            books("result", results, coverUrl, library, onPlay, onDownload)
         } else {
             if (ui.inProgress.isNotEmpty()) {
                 item { SectionTitle("Continue listening") }
-                books("started", ui.inProgress, coverUrl, onPlay)
+                books("started", ui.inProgress, coverUrl, library, onPlay, onDownload)
                 item { SectionTitle("All books") }
             }
-            books("all", ui.items, coverUrl, onPlay)
+            books("all", ui.items, coverUrl, library, onPlay, onDownload)
             // After an error, wait for "Try again" instead of asking over and over.
             if (ui.hasMore && ui.error == null) {
                 item(key = "more:${ui.items.size}") {
@@ -271,7 +275,7 @@ private fun SectionTitle(text: String) {
     )
 }
 
-private fun LazyListScope.books(section: String, books: List<ServerItem>, coverUrl: (String) -> String?, onPlay: (ServerItem) -> Unit) {
+private fun LazyListScope.books(section: String, books: List<ServerItem>, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
     items(books, key = { "$section:${it.id}" }) { b ->
         ListItem(
             modifier = Modifier.clickable(onClickLabel = "Play") { onPlay(b) },
@@ -284,6 +288,7 @@ private fun LazyListScope.books(section: String, books: List<ServerItem>, coverU
                 )
             },
             headlineContent = { Text(b.title) },
+            trailingContent = { DownloadButton(b.title, library[b.id]) { onDownload(b) } },
             supportingContent = { Text(listOfNotNull(b.author, b.durationSecs.takeIf { it > 0 }?.let(::hours)).joinToString(" · ")) },
         )
     }

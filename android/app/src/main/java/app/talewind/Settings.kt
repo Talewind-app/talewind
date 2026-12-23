@@ -27,6 +27,9 @@ data class Prefs(
     val remainingTime: Boolean = true,
     val keepScreenOn: Boolean = false,
     val openPlayerOnLaunch: Boolean = false,
+    /** Keep a server book on the phone once it's played. */
+    val autoDownload: Boolean = true,
+    val downloadOnWifiOnly: Boolean = true,
     val theme: ThemeChoice = ThemeChoice.System,
     val grid: Boolean = false,
     val rootSort: SortBy = SortBy.RECENT,
@@ -56,6 +59,7 @@ class Settings(context: Context) {
             .putBoolean("autoSleep", p.autoSleep).putInt("lastSleep", p.lastSleep)
             .putBoolean("chapterContext", p.chapterContext).putBoolean("remainingTime", p.remainingTime)
             .putBoolean("keepScreenOn", p.keepScreenOn).putBoolean("openPlayer", p.openPlayerOnLaunch)
+            .putBoolean("autoDownload", p.autoDownload).putBoolean("wifiOnly", p.downloadOnWifiOnly)
             .putString("theme", p.theme.name).putBoolean("grid", p.grid)
             .putString("rootSort", p.rootSort.name).putString("folderSort", p.folderSort.name)
             .apply()
@@ -79,6 +83,8 @@ class Settings(context: Context) {
             remainingTime = store.getBoolean("remainingTime", d.remainingTime),
             keepScreenOn = store.getBoolean("keepScreenOn", d.keepScreenOn),
             openPlayerOnLaunch = store.getBoolean("openPlayer", d.openPlayerOnLaunch),
+            autoDownload = store.getBoolean("autoDownload", d.autoDownload),
+            downloadOnWifiOnly = store.getBoolean("wifiOnly", d.downloadOnWifiOnly),
             theme = ThemeChoice.entries.find { it.name == store.getString("theme", null) } ?: d.theme,
             grid = store.getBoolean("grid", d.grid),
             rootSort = sort("rootSort", d.rootSort),

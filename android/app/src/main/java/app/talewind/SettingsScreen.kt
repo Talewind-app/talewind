@@ -20,7 +20,8 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(player: PlayerViewModel, onBack: () -> Unit) {
-    val settings = LocalContext.current.talewind.settings
+    val app = LocalContext.current.talewind
+    val settings = app.settings
     val p by settings.prefs.collectAsState()
     var showIcons by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
@@ -45,6 +46,13 @@ fun SettingsScreen(player: PlayerViewModel, onBack: () -> Unit) {
             Toggle("Play the next book", p.autoplay, "When a book ends, go on with the next one in the same folder.") { v -> settings.update { it.copy(autoplay = v) } }
             if (p.autoplay) Toggle("Include finished books", p.autoplayFinished) { v -> settings.update { it.copy(autoplayFinished = v) } }
             Toggle("Restart the sleep timer", p.autoSleep, "Starts your last sleep timer again whenever you press play.") { v -> settings.update { it.copy(autoSleep = v) } }
+
+            Heading("Server books")
+            Toggle("Download books you play", p.autoDownload, "Keeps the whole book on your phone, so it plays without a connection.") { v -> settings.update { it.copy(autoDownload = v) } }
+            Toggle("Download on Wi-Fi only", p.downloadOnWifiOnly) { v ->
+                settings.update { it.copy(downloadOnWifiOnly = v) }
+                app.downloads.start()
+            }
 
             Heading("Player screen")
             Toggle("Show chapter progress", p.chapterContext, "The slider covers the chapter instead of the whole book.") { v -> settings.update { it.copy(chapterContext = v) } }

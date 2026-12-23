@@ -10,7 +10,7 @@ Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer
 
 ## Roadmap
 1. Local player: import (files, folders, multi-file books), folders, chapters, bookmarks, sleep timer, speed, autoplay. In.
-2. Servers: Audiobookshelf, Jellyfin and Plex (browse, stream, two-way progress, Cloudflare Access) are in; offline downloads come next.
+2. Servers: Audiobookshelf, Jellyfin and Plex (browse, stream, two-way progress, Cloudflare Access), background downloads) are in.
 3. Manual ordering, shake to resume, listening stats, widgets, Android Auto, Wear OS.
 4. Optional cloud sync and in-app purchase (own backend).
 5. iPhone app on the same core.

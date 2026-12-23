@@ -143,6 +143,7 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
         Text(book.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         book.author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         SyncStatus(vm, book)
+        DownloadStatus(book)
         Timeline(vm, ui, prefs)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
             val several = ui.chapters.size > 1

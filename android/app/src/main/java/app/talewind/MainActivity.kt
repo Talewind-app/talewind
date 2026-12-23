@@ -56,6 +56,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
             }
         }
     }
+    AskForDownloadNotifications()
     val toLibrary = { screen = Screen.Library }
     when {
         showPlayer -> PlayerScreen(vm, snackbar)

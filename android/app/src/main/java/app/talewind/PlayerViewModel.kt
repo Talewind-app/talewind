@@ -171,10 +171,14 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Adds a book from a server to the library and plays it. */
     fun playFromServer(kind: ServerKind, item: ServerItem) {
-        val book = lib.addRemoteBook(kind, item.id, item.title, item.author, item.durationSecs)
-        refresh()
-        play(book)
+        play(add(kind, item))
     }
+
+    /** Adds a book from a server to the library and downloads it, without playing it. */
+    fun downloadFromServer(kind: ServerKind, item: ServerItem) = getApplication<TalewindApp>().downloads.request(add(kind, item).id)
+
+    private fun add(kind: ServerKind, item: ServerItem): Book =
+        lib.addRemoteBook(kind, item.id, item.title, item.author, item.durationSecs).also { refresh() }
 
     fun play(book: Book) {
         val c = controller ?: return

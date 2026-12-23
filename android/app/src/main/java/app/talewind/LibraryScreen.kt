@@ -213,6 +213,10 @@ private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) 
                     if (ui.folders.isEmpty()) {
                         if (ui.selectedBooks.any { !it.finished }) MenuItem("Mark as finished", Icons.Default.Done, onClick = then { library.setFinished(true) })
                         if (ui.selectedBooks.any { it.finished }) MenuItem("Mark as unfinished", Icons.Default.RemoveDone, onClick = then { library.setFinished(false) })
+                        if (ui.selectedBooks.any { it.server != null }) {
+                            MenuItem("Download", Icons.Default.Download, onClick = then { library.download() })
+                            MenuItem("Remove download", Icons.Default.DeleteSweep, onClick = then { library.removeDownloads() })
+                        }
                         MenuItem("Jump to start", Icons.Default.RestartAlt, onClick = then { library.jumpToStart() })
                     }
                     if (count == 1) MenuItem("Edit details", Icons.Default.Edit, onClick = then { onAsk(Ask.Rename) })
@@ -327,7 +331,7 @@ private fun FolderItem(f: Folder, grid: Boolean, selected: Boolean, onClick: () 
 @Composable
 private fun BookItem(b: Book, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val left = if (b.finished) "Finished" else if (b.positionSecs >= 1) "${duration(b.durationSecs - b.positionSecs)} left" else duration(b.durationSecs)
-    LibraryItem(b.title, listOfNotNull(b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick) { m -> Cover(b, m) }
+    LibraryItem(b.title, listOfNotNull(b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b), downloadText(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick) { m -> Cover(b, m) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
