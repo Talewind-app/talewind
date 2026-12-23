@@ -37,7 +37,10 @@ data class PlayerUi(
     val chapters: List<Chapter> = emptyList(),
     /** Which of [chapters] is playing. */
     val chapter: Int? = null,
+    /** Playing or about to, so the button offers to pause. */
     val isPlaying: Boolean = false,
+    /** Asked to play, and there's no sound yet. */
+    val isStarting: Boolean = false,
     val positionSecs: Double = 0.0,
     val durationSecs: Double = 0.0,
     val speed: Float = 1f,
@@ -58,6 +61,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val showPlayer = MutableStateFlow(false)
     private var controller: MediaController? = null
     private var opening: Job? = null
+
+    /** A book is on its way to the player. */
+    private var loading = false
+        set(value) {
+            field = value
+            showPlaying()
+        }
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing
 
@@ -73,9 +83,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
             controller = MediaController.Builder(app, token).buildAsync().await().also { c ->
                 c.addListener(object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        _ui.value = _ui.value.copy(isPlaying = isPlaying)
-                    }
+                    override fun onEvents(player: Player, events: Player.Events) = showPlaying()
 
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                         // The service moves on to the next book by itself.
@@ -92,12 +100,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 // The service may still be playing from before this screen existed.
                 c.currentMediaItem?.bookId?.let(lib::book)?.let {
                     show(it)
-                    _ui.value = _ui.value.copy(isPlaying = c.isPlaying)
+                    showPlaying()
                 }
             }
             syncWithServers()
             tickLoop()
         }
+    }
+
+    private fun showPlaying() {
+        val c = controller ?: return
+        val going = c.playWhenReady && c.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        val starting = loading || going && c.playbackState == Player.STATE_BUFFERING
+        _ui.value = _ui.value.copy(isPlaying = starting || going && c.playbackState == Player.STATE_READY, isStarting = starting)
     }
 
     private fun whyNotPlayed(error: PlaybackException) = when {
@@ -201,15 +216,17 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun play(book: Book) {
         val c = controller ?: return
-        opening?.cancel()
+        stopOpening()
         if (c.currentMediaItem?.bookId == book.id && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
             c.play()
             return
         }
+        loading = true
         opening = viewModelScope.launch {
             try {
                 open(c, book.id)
             } catch (e: DownloadNeeded) {
+                loading = false
                 message.value = e.message
                 playOnceDownloaded(c, book.id)
             } catch (e: ServerException) {
@@ -217,7 +234,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: NotReady) {
                 message.value = e.message
             }
+            loading = false // Not reached when cancelled: stopOpening has seen to it.
         }
+    }
+
+    private fun stopOpening() {
+        opening?.cancel()
+        loading = false
     }
 
     private suspend fun open(c: MediaController, bookId: Long) {
@@ -248,7 +271,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun togglePlay() {
         val c = controller ?: return
-        if (c.isPlaying) c.pause() else _ui.value.book?.let(::play)
+        if (_ui.value.isPlaying) {
+            stopOpening()
+            c.pause()
+        } else {
+            _ui.value.book?.let(::play)
+        }
     }
 
     fun skipBack() = move { it - settings.now.skipBackSecs }

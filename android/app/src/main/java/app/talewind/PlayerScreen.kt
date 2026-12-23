@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
@@ -59,10 +60,23 @@ fun PlayerBar(vm: PlayerViewModel, ui: PlayerUi) {
                 }
                 SkipButton(false, vm::skipBack)
                 IconButton(onClick = vm::togglePlay) {
-                    Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (ui.isPlaying) "Pause" else "Play", Modifier.size(32.dp))
+                    PlayPauseIcon(ui, 32.dp)
                 }
             }
         }
+    }
+}
+
+/** A ring around it means the book is starting. Pressing it then calls that off. */
+@Composable
+private fun PlayPauseIcon(ui: PlayerUi, size: Dp) {
+    Box(contentAlignment = Alignment.Center) {
+        Icon(
+            if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+            if (ui.isPlaying) "Pause" else "Play",
+            Modifier.size(size).semantics { if (ui.isStarting) stateDescription = "Starting" },
+        )
+        if (ui.isStarting) CircularProgressIndicator(Modifier.size(size + 8.dp).clearAndSetSemantics {}, color = LocalContentColor.current, strokeWidth = 2.dp)
     }
 }
 
@@ -150,7 +164,7 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
             IconButton(onClick = vm::previousChapter, enabled = several) { Icon(Icons.Default.SkipPrevious, "Previous chapter", Modifier.size(32.dp)) }
             SkipButton(false, vm::skipBack, big = true)
             FilledIconButton(onClick = vm::togglePlay, modifier = Modifier.size(72.dp)) {
-                Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, if (ui.isPlaying) "Pause" else "Play", Modifier.size(44.dp))
+                PlayPauseIcon(ui, 44.dp)
             }
             SkipButton(true, vm::skipForward, big = true)
             IconButton(onClick = vm::nextChapter, enabled = several && (ui.chapter ?: 0) < ui.chapters.lastIndex) {

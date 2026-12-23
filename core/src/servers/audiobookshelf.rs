@@ -49,7 +49,8 @@ pub(super) fn expires_soon(s: &ServerSession) -> bool {
     token_expiry(&s.access_token).is_some_and(|exp| exp - now_secs() < EXPIRY_MARGIN_SECS)
 }
 
-pub(super) fn refresh(c: &ServerClient, s: &mut ServerSession) -> Result<()> {
+/// New access and refresh tokens. The server may leave the refresh token as it was.
+pub(super) fn refresh(c: &ServerClient, s: &ServerSession) -> Result<(String, Option<String>)> {
     let expired = || ServerError::SessionExpired { kind: c.kind.name() };
     let old = s.refresh_token.clone().ok_or_else(expired)?;
     let url = format!("{}/auth/refresh", s.server_url);
@@ -60,12 +61,7 @@ pub(super) fn refresh(c: &ServerClient, s: &mut ServerSession) -> Result<()> {
         status => return Err(ServerError::Refused { kind: c.kind.name(), status }),
     }
     let body: Value = serde_json::from_str(&reply.body).map_err(|_| bad())?;
-    s.access_token = text(&body["user"]["accessToken"]).ok_or_else(bad)?;
-    if let Some(r) = text(&body["user"]["refreshToken"]) {
-        s.refresh_token = Some(r);
-    }
-    c.store.save(s.clone());
-    Ok(())
+    Ok((text(&body["user"]["accessToken"]).ok_or_else(bad)?, text(&body["user"]["refreshToken"])))
 }
 
 pub(super) fn sign_out(c: &ServerClient) -> Result<()> {

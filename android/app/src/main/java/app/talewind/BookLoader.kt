@@ -1,18 +1,22 @@
 package app.talewind
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerException
+import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.ServerTrack
 import uniffi.talewind_core.chapterAt
 import uniffi.talewind_core.smartRewind
+import java.util.concurrent.ConcurrentHashMap
 
 /** A book ready for the player, with its chapters already in the library. */
 class LoadedBook(val book: Book, val items: List<MediaItem>, val startSecs: Double, val speed: Float)
@@ -29,6 +33,9 @@ class DownloadNeeded(title: String, wifiOnly: Boolean) :
 /** Gets books ready to play, for the screens and for the player's own autoplay. */
 class BookLoader(private val context: Context) {
     private val lib = context.library
+
+    /** Servers that kept the last play waiting for nothing. The next play is told, but doesn't wait. */
+    private val slow = ConcurrentHashMap.newKeySet<ServerKind>()
 
     /** Throws [ServerException] or [NotReady]. Returns null if the book was removed. */
     suspend fun load(bookId: Long): LoadedBook? = withContext(Dispatchers.IO) {
@@ -78,11 +85,28 @@ class BookLoader(private val context: Context) {
         synced.await()?.let { ready(it, serverBookItems(it, tracks, client.coverUrl(itemId))) }
     }
 
-    /** Plays from the phone, after asking the server for a newer place if it can be reached. */
-    private fun loadDownloaded(book: Book, tracks: List<ServerTrack>): LoadedBook? {
-        val client = context.talewind.servers.clientFor(book)
-        val current = (try { client?.syncBook(lib, book.id) } catch (e: ServerException) { null }) ?: lib.book(book.id) ?: return null
+    /** Plays from the phone, from a newer place if the server knows one. */
+    private suspend fun loadDownloaded(book: Book, tracks: List<ServerTrack>): LoadedBook? {
+        val current = settled(book) ?: lib.book(book.id) ?: return null
         return ready(current, serverBookItems(current, tracks, Covers.of(context, current)))
+    }
+
+    /**
+     * The book after settling its place with the server, or null if the server is slow or away. The book then
+     * plays from the place known here, and that play counts as the latest.
+     */
+    suspend fun settled(book: Book): Book? {
+        val client = context.talewind.servers.clientFor(book) ?: return null
+        // Outlives the wait: a request can't be stopped halfway, and may still deliver what was played here.
+        val asking = context.talewind.backgroundScope.async {
+            val start = SystemClock.elapsedRealtime()
+            val now = runCatching { client.syncBook(lib, book.id) }.getOrNull()
+            val inTime = now != null && SystemClock.elapsedRealtime() - start < SERVER_WAIT_MS
+            if (inTime) slow -= client.kind() else slow += client.kind()
+            now
+        }
+        if (client.kind() in slow) return null
+        return withTimeoutOrNull(SERVER_WAIT_MS) { asking.await() }.also { if (it == null) slow += client.kind() }
     }
 
     private fun ready(book: Book, items: List<MediaItem>): LoadedBook {
@@ -98,6 +122,8 @@ class BookLoader(private val context: Context) {
         val chapterStart = chapterAt(chapters, book.positionSecs)?.let { chapters[it.toInt()].start } ?: 0.0
         return book.positionSecs - smartRewind(book.positionSecs, chapterStart, away, prefs.smartRewindSecs.toDouble())
     }
+
+    private companion object { const val SERVER_WAIT_MS = 2_000L }
 }
 
 /** Puts a loaded book in the player and plays it. */

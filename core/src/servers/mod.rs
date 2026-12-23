@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ureq::http::{HeaderName, HeaderValue, Method, Request, StatusCode};
 use ureq::Agent;
 
@@ -54,7 +54,7 @@ impl ServerKind {
     }
 }
 
-#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[derive(Debug, Clone, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum ServerError {
     #[error("That server address isn't valid.")]
@@ -290,8 +290,13 @@ impl CodeSignIn {
 pub struct ServerClient {
     agent: Agent,
     kind: ServerKind,
-    /// Held during a token refresh, so requests that expire together refresh once.
+    /// Only ever held for a moment: screens read the server's address from it.
     session: Mutex<ServerSession>,
+    /// Held during a token refresh, so requests that expire together refresh once. Keeps how the last
+    /// failed one ended, which is the answer for everyone who waited for it.
+    refreshing: Mutex<Option<(Instant, ServerError)>>,
+    /// Held while storing the session, so the latest one is stored last.
+    saving: Mutex<()>,
     store: Arc<dyn ServerSessionStore>,
     /// Plex's tracks by book, which progress is kept on.
     plex_tracks: Mutex<HashMap<String, Vec<plex::Track>>>,
@@ -303,7 +308,7 @@ pub struct ServerClient {
 impl ServerClient {
     #[uniffi::constructor]
     pub fn new(session: ServerSession, store: Arc<dyn ServerSessionStore>) -> Self {
-        Self { agent: agent(), kind: session.kind, session: Mutex::new(session), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
+        Self { agent: agent(), kind: session.kind, session: Mutex::new(session), refreshing: Mutex::default(), saving: Mutex::default(), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
     }
 
     pub fn kind(&self) -> ServerKind {
@@ -317,9 +322,8 @@ impl ServerClient {
     /// Replaces the extra headers (Cloudflare Access and the like) and stores them.
     pub fn set_headers(&self, headers: Vec<ServerHeader>) -> Result<()> {
         let headers = clean_headers(headers)?;
-        let mut s = self.session.lock().unwrap();
-        s.headers = headers;
-        self.store.save(s.clone());
+        self.session.lock().unwrap().headers = headers;
+        self.save_session();
         Ok(())
     }
 
@@ -458,11 +462,40 @@ impl ServerClient {
     }
 
     fn fresh_session(&self) -> Result<ServerSession> {
-        let mut s = self.session.lock().unwrap();
-        if self.kind == ServerKind::Audiobookshelf && audiobookshelf::expires_soon(&s) {
-            audiobookshelf::refresh(self, &mut s)?;
+        let s = self.session();
+        if self.kind == ServerKind::Audiobookshelf && audiobookshelf::expires_soon(&s) { self.renew(&s.access_token) } else { Ok(s) }
+    }
+
+    fn session(&self) -> ServerSession {
+        self.session.lock().unwrap().clone()
+    }
+
+    fn save_session(&self) {
+        let _one_at_a_time = self.saving.lock().unwrap();
+        self.store.save(self.session());
+    }
+
+    /// Trades the refresh token for new ones, unless another request has just replaced `old`.
+    fn renew(&self, old: &str) -> Result<ServerSession> {
+        let asked = Instant::now();
+        let mut last_failure = self.refreshing.lock().unwrap();
+        let s = self.session();
+        if s.access_token != old {
+            return Ok(s);
         }
-        Ok(s.clone())
+        if let Some((_, e)) = last_failure.as_ref().filter(|(at, _)| *at > asked) {
+            return Err(e.clone());
+        }
+        let (access, refresh) = audiobookshelf::refresh(self, &s).inspect_err(|e| *last_failure = Some((Instant::now(), e.clone())))?;
+        {
+            let mut s = self.session.lock().unwrap();
+            s.access_token = access;
+            if refresh.is_some() {
+                s.refresh_token = refresh;
+            }
+        }
+        self.save_session();
+        Ok(self.session())
     }
 
     fn progress(&self, item_id: &str) -> Result<Option<RemoteProgress>> {
@@ -517,11 +550,7 @@ impl ServerClient {
                 200..=299 => return Ok(reply.body),
                 401 if !refreshed && self.kind == ServerKind::Audiobookshelf => {
                     refreshed = true;
-                    let mut current = self.session.lock().unwrap();
-                    // Another request may have refreshed it meanwhile.
-                    if current.access_token == s.access_token {
-                        audiobookshelf::refresh(self, &mut current)?;
-                    }
+                    self.renew(&s.access_token)?;
                 }
                 401 => return Err(ServerError::SessionExpired { kind: self.kind.name() }),
                 404 => return Err(ServerError::NotFound),
@@ -534,13 +563,16 @@ impl ServerClient {
     fn move_address(&self, tried: &ServerSession) -> bool {
         let Some(id) = &tried.server_id else { return false };
         let Some(found) = plex::first_reachable(&self.agent, &tried.other_urls, id, &tried.headers) else { return false };
-        let mut s = self.session.lock().unwrap();
-        if s.server_url == tried.server_url {
+        {
+            let mut s = self.session.lock().unwrap();
+            if s.server_url != tried.server_url {
+                return true;
+            }
             s.other_urls.retain(|u| *u != found);
             let old = std::mem::replace(&mut s.server_url, found);
             s.other_urls.push(old);
-            self.store.save(s.clone());
         }
+        self.save_session();
         true
     }
 }

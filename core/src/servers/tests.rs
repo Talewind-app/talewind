@@ -202,6 +202,25 @@ fn refreshes_before_expiry_and_reports_a_dead_session() {
 }
 
 #[test]
+fn the_address_is_there_while_tokens_refresh() {
+    let (c, _, _) = sign_in(Fake::default());
+    // A server that takes the connection and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    {
+        let mut s = c.session.lock().unwrap();
+        s.server_url = format!("http://{}", silent.local_addr().unwrap());
+        s.access_token = jwt("access", 0, now_secs() + 30);
+    }
+    let c = Arc::new(c);
+    let refreshing = c.clone();
+    std::thread::spawn(move || refreshing.libraries());
+    let _connection = silent.accept().unwrap();
+    let asked = std::time::Instant::now();
+    c.cover_url("b1".into());
+    assert!(asked.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
 fn older_servers_use_their_permanent_token() {
     let (c, _, _) = sign_in(Fake { legacy: true, ..Default::default() });
     assert_eq!(c.fresh_session().ok().unwrap().access_token, "permanent");
