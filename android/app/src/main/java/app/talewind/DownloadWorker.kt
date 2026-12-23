@@ -120,7 +120,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
             before += weights[i]
         }
-        if (downloads.isWanted(book.id)) downloads.saveTracks(book.id, Importer.readDownloaded(app, book, local))
+        if (!downloads.isWanted(book.id)) return
+        downloads.saveTracks(book.id, Importer.readDownloaded(app, book, local))
+        app.libraryChanged()
     }
 
     /** Cloud apps that were asleep refuse at first, while they connect. */

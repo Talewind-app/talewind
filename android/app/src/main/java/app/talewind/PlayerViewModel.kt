@@ -218,7 +218,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             app.downloads.states.map { it[bookId] }.first { it == null || it == DownloadState.Done || it is DownloadState.Failed }
         }
         when (state) {
-            DownloadState.Done -> if (app.onScreen) open(c, bookId)
+            DownloadState.Done -> if (app.onScreen) {
+                try {
+                    open(c, bookId)
+                } catch (e: NotReady) { // Its download was removed at the last moment.
+                    message.value = e.message
+                }
+            }
             is DownloadState.Failed -> message.value = state.why
             else -> {}
         }
