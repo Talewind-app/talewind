@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -106,7 +107,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     private suspend fun downloadFromCloud(book: Book) {
         val files = app.library.files(book.id)
         downloads.set(book.id, DownloadState.Running(0f))
-        val sizes = files.map { inProvider { sizeOf(Uri.parse(it.uri)) } }
+        val sizes = files.map { patiently { inProvider { sizeOf(Uri.parse(it.uri)) } } }
         // Files whose size the app doesn't know count alike.
         val weights = if (sizes.all { it != null }) sizes.map { it!!.toDouble() } else sizes.map { 1.0 }
         val local = files.indices.map { File(downloads.dir(book.id), "$it") }
@@ -114,10 +115,24 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (toCome > downloads.dir(book.id).usableSpace - ROOM_LEFT) throw GiveUp("There isn't enough space on your phone.")
         var before = 0.0
         files.forEachIndexed { i, f ->
-            if (!local[i].exists()) copy(Uri.parse(f.uri), sizes[i], local[i]) { part -> progress(book, ((before + part * weights[i]) / weights.sum()).toFloat()) }
+            if (!local[i].exists()) {
+                patiently { copy(Uri.parse(f.uri), sizes[i], local[i]) { part -> progress(book, ((before + part * weights[i]) / weights.sum()).toFloat()) } }
+            }
             before += weights[i]
         }
         if (downloads.isWanted(book.id)) downloads.saveTracks(book.id, Importer.readDownloaded(app, book, local))
+    }
+
+    /** Cloud apps that were asleep refuse at first, while they connect. */
+    private suspend fun <T> patiently(action: suspend () -> T): T {
+        repeat(4) {
+            try {
+                return action()
+            } catch (e: IOException) {
+                delay(2000)
+            }
+        }
+        return action()
     }
 
     /** Providers are other apps, and fail in ways of their own. */

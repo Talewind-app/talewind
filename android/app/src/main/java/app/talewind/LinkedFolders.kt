@@ -238,9 +238,9 @@ class LinkedFolders(private val app: TalewindApp) {
             while (true) {
                 val cursor = app.contentResolver.query(uri, columns, null, null, null) ?: throw IOException("No answer")
                 cursor.use { c ->
-                    c.extras?.getString(DocumentsContract.EXTRA_ERROR)?.let { throw IOException(it) }
-                    // Cloud apps may answer with what they have while they fetch the rest.
+                    // Cloud apps may answer with what they have, even an error, while they fetch the rest.
                     if (c.extras?.getBoolean(DocumentsContract.EXTRA_LOADING) != true) {
+                        c.extras?.getString(DocumentsContract.EXTRA_ERROR)?.let { throw IOException(it) }
                         return buildList {
                             while (c.moveToNext()) {
                                 val id = c.getString(0)

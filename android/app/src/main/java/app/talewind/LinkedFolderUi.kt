@@ -26,7 +26,7 @@ fun CloudFolderDialog(onDone: () -> Unit, onPick: () -> Unit) {
                 "Next, open the menu in the corner of Android's folder picker, choose your cloud storage and then your audiobook folder. " +
                     "Books are downloaded when you play them.\n\n" +
                     "Not in the menu? Some apps, Dropbox among them, don't share their folders. The free app Round Sync connects to " +
-                    "Dropbox, pCloud and many others, and puts them in that menu.",
+                    "Dropbox, pCloud and many others. Turn on “Enable Content Provider Preview” in its settings, and they're in that menu too.",
             )
         },
         confirmButton = { TextButton(onClick = { onDone(); onPick() }) { Text("Choose a folder") } },
