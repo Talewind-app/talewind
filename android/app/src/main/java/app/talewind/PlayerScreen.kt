@@ -271,21 +271,28 @@ private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeedPanel(vm: PlayerViewModel, ui: PlayerUi) {
+    val supporter by LocalContext.current.talewind.supporter.collectAsState()
+    var showSupporter by remember { mutableStateOf(false) }
+    val fastest = if (supporter) 4f else Supporter.FREE_SPEED
     // Steps of 0.05, without the crumbs of adding floats.
-    fun set(speed: Float) = vm.setSpeed(((speed * 20).roundToInt() / 20f).coerceIn(0.5f, 4f))
+    fun set(speed: Float) {
+        val step = ((speed * 20).roundToInt() / 20f).coerceIn(0.5f, 4f)
+        if (step > fastest) showSupporter = true else vm.setSpeed(step)
+    }
     PanelTitle("Speed ${speedText(ui.speed)}")
     Column(Modifier.padding(16.dp).padding(bottom = 24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { set(ui.speed - 0.05f) }) { Icon(Icons.Default.Remove, "Slower") }
-            Slider(ui.speed, ::set, Modifier.weight(1f).semantics { contentDescription = "Speed" }, valueRange = 0.5f..4f)
+            Slider(ui.speed.coerceAtMost(fastest), ::set, Modifier.weight(1f).semantics { contentDescription = "Speed" }, valueRange = 0.5f..fastest)
             IconButton(onClick = { set(ui.speed + 0.05f) }) { Icon(Icons.Default.Add, "Faster") }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f).forEach { s ->
-                FilterChip(selected = s == ui.speed, onClick = { set(s) }, label = { Text(speedText(s)) })
+                FilterChip(selected = s == ui.speed, onClick = { set(s) }, label = { Text(speedText(s) + if (s > fastest) " (supporters)" else "") })
             }
         }
     }
+    if (showSupporter) SupporterDialog(onDismiss = { showSupporter = false })
 }
 
 @Composable

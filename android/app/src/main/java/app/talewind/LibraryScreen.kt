@@ -130,19 +130,26 @@ fun LibraryScreen(
                     )
                 }
             } else {
+                val lib = LocalContext.current.library
+                val current = playing.book?.id
+                // The folders around the book in the player, so it can be found from the top.
+                val around = remember(current, ui.shelf) {
+                    generateSequence(current?.let(lib::book)?.folderId?.let(lib::folder)) { it.parentId?.let(lib::folder) }.mapTo(HashSet()) { it.id }
+                }
+                val inside = { f: Folder -> playing.book?.title.takeIf { f.id in around } }
                 val onBook = { b: Book -> if (ui.selecting) library.toggle(b) else player.play(b) }
                 val onFolder = { f: Folder -> if (ui.selecting) library.toggle(f) else library.openFolder(f) }
                 // Room to scroll the last row clear of the + button.
                 val room = PaddingValues(bottom = 88.dp)
                 if (prefs.grid) {
                     LazyVerticalGrid(GridCells.Adaptive(150.dp), contentPadding = room, modifier = Modifier.fillMaxSize()) {
-                        items(ui.shelf.folders, key = { "f${it.id}" }) { FolderItem(it, true, it.id in ui.folders, { onFolder(it) }, { library.toggle(it) }) }
-                        items(ui.shelf.books, key = { "b${it.id}" }) { BookItem(it, true, it.id in ui.books, { onBook(it) }, { library.toggle(it) }) }
+                        items(ui.shelf.folders, key = { "f${it.id}" }) { FolderItem(it, inside(it), true, it.id in ui.folders, { onFolder(it) }, { library.toggle(it) }) }
+                        items(ui.shelf.books, key = { "b${it.id}" }) { BookItem(it, it.id == current, true, it.id in ui.books, { onBook(it) }, { library.toggle(it) }) }
                     }
                 } else {
                     LazyColumn(contentPadding = room, modifier = Modifier.fillMaxSize()) {
-                        items(ui.shelf.folders, key = { "f${it.id}" }) { FolderItem(it, false, it.id in ui.folders, { onFolder(it) }, { library.toggle(it) }) }
-                        items(ui.shelf.books, key = { "b${it.id}" }) { BookItem(it, false, it.id in ui.books, { onBook(it) }, { library.toggle(it) }) }
+                        items(ui.shelf.folders, key = { "f${it.id}" }) { FolderItem(it, inside(it), false, it.id in ui.folders, { onFolder(it) }, { library.toggle(it) }) }
+                        items(ui.shelf.books, key = { "b${it.id}" }) { BookItem(it, it.id == current, false, it.id in ui.books, { onBook(it) }, { library.toggle(it) }) }
                     }
                 }
             }
@@ -324,9 +331,9 @@ fun TextDialog(
 }
 
 @Composable
-private fun FolderItem(f: Folder, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun FolderItem(f: Folder, playing: String?, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val count = if (f.bookCount == 1u) "1 book" else "${f.bookCount} books"
-    LibraryItem(f.name, count, f.progress.toFloat(), false, grid, selected, onClick, onLongClick) { m ->
+    LibraryItem(f.name, listOfNotNull(count, playing?.let { "in the player: $it" }).joinToString(" · "), f.progress.toFloat(), false, grid, selected, onClick, onLongClick) { m ->
         Box(m.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.Folder, "Folder", tint = MaterialTheme.colorScheme.onSecondaryContainer)
         }
@@ -334,9 +341,9 @@ private fun FolderItem(f: Folder, grid: Boolean, selected: Boolean, onClick: () 
 }
 
 @Composable
-private fun BookItem(b: Book, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun BookItem(b: Book, playing: Boolean, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val left = if (b.finished) "Finished" else if (b.positionSecs >= 1) "${duration(b.durationSecs - b.positionSecs)} left" else duration(b.durationSecs)
-    LibraryItem(b.title, listOfNotNull(b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b), downloadText(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick) { m -> Cover(b, m) }
+    LibraryItem(b.title, listOfNotNull("In the player".takeIf { playing }, b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b), downloadText(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick) { m -> Cover(b, m) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

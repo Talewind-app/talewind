@@ -5,7 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,26 +22,31 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun IconPicker(onDismiss: () -> Unit) {
+fun IconPicker(supporter: Boolean, onLocked: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var current by remember { mutableStateOf(AppIcons.current(context)) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("App icon") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 AppIcon.entries.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         row.forEach { icon ->
                             val selected = icon == current
+                            val locked = icon.supporter && !supporter
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .weight(1f)
                                     .semantics(mergeDescendants = true) { this.selected = selected }
                                     .clickable(role = Role.RadioButton) {
-                                        AppIcons.set(context, icon)
-                                        current = icon
+                                        if (locked) {
+                                            onLocked()
+                                        } else {
+                                            AppIcons.set(context, icon)
+                                            current = icon
+                                        }
                                     },
                             ) {
                                 val shape = RoundedCornerShape(16.dp)
@@ -52,7 +59,7 @@ fun IconPicker(onDismiss: () -> Unit) {
                                 ) {
                                     Image(painterResource(icon.foreground), contentDescription = null, modifier = Modifier.fillMaxSize())
                                 }
-                                Text(icon.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                                Text(if (locked) "${icon.label} (supporters)" else icon.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                             }
                         }
                     }
