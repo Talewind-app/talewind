@@ -38,6 +38,8 @@ pub struct Book {
     pub last_synced_at: Option<i64>,
     /// The folder it's in, or `None` at the top level.
     pub folder_id: Option<i64>,
+    /// It's in cloud storage, and plays once it's downloaded.
+    pub cloud: bool,
 }
 
 impl Book {
@@ -109,12 +111,18 @@ pub(crate) fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<Book> {
         sync_pending: r.get::<_, i64>(10)? != 0,
         last_synced_at: r.get(11)?,
         folder_id: r.get(12)?,
+        cloud: r.get(13)?,
     })
 }
 
 /// Adds the columns that databases from earlier versions don't have.
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    for (name, kind) in [("remote_item", "TEXT"), ("sync_pending", "INTEGER NOT NULL DEFAULT 0"), ("last_synced_at", "INTEGER")] {
+    for (name, kind) in [
+        ("remote_item", "TEXT"),
+        ("sync_pending", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_synced_at", "INTEGER"),
+        ("cloud", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
         let exists: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('books') WHERE name = ?1)", [name], |r| r.get(0))?;
         if !exists {
             conn.execute_batch(&format!("ALTER TABLE books ADD COLUMN {name} {kind}"))?;
@@ -134,7 +142,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(crate) const BOOK_COLS: &str = "id, title, author, uri, duration, position, speed, finished, last_played_at, remote_item, sync_pending, \
-     last_synced_at, folder_id";
+     last_synced_at, folder_id, cloud";
 
 #[uniffi::export]
 impl BookLibrary {
@@ -144,6 +152,7 @@ impl BookLibrary {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::shelves::SCHEMA)?;
+        conn.execute_batch(crate::linked::SCHEMA)?;
         migrate(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }

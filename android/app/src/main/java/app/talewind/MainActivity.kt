@@ -11,6 +11,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
 
 class MainActivity : ComponentActivity() {
     private val vm: PlayerViewModel by viewModels()
@@ -36,7 +37,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        talewind.onScreen = true
         vm.syncWithServers()
+        talewind.linked.check(asked = false)
+    }
+
+    override fun onStop() {
+        talewind.onScreen = false
+        super.onStop()
     }
 }
 
@@ -47,7 +55,8 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     val snackbar = remember { SnackbarHostState() }
     var screen by rememberSaveable { mutableStateOf(Screen.Library) }
     val showPlayer by vm.showPlayer.collectAsState()
-    for (source in listOf(vm.message, library.message)) {
+    val linked = LocalContext.current.talewind.linked
+    for (source in listOf(vm.message, library.message, linked.message)) {
         val message by source.collectAsState()
         LaunchedEffect(message) {
             message?.let {
@@ -61,7 +70,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     when {
         showPlayer -> PlayerScreen(vm, snackbar)
         screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
-        screen == Screen.Settings -> SettingsScreen(vm, onBack = toLibrary)
+        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary)
         else -> LibraryScreen(library, vm, snackbar, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
     }
 }
