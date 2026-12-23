@@ -222,6 +222,12 @@ class PlaybackService : MediaSessionService() {
         /** Next and previous on headphones and in cars, which the session would refuse in a one-file book. */
         override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
             val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
+            // Media3 stops the player when its notification is dismissed, and a busy phone can drop it by itself.
+            // Only the notification's own buttons carry the session's address: a headset's stop still stops.
+            if (key.keyCode == KeyEvent.KEYCODE_MEDIA_STOP && intent.data != null && player.playWhenReady) {
+                if (key.action == KeyEvent.ACTION_DOWN) scope.launch { showControlsAgain() }
+                return true
+            }
             val skip = when (key.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_NEXT -> session.player::seekForward
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS -> session.player::seekBack
@@ -270,6 +276,11 @@ class PlaybackService : MediaSessionService() {
                 enabled = settings.now.boostVolume
             }
         }.getOrNull()
+    }
+
+    private suspend fun showControlsAgain() {
+        delay(1000)
+        session?.takeIf { player.playWhenReady }?.let { onUpdateNotification(it, true) }
     }
 
     /** Playing comes before downloading, for the connection and for the phone's processor. */
