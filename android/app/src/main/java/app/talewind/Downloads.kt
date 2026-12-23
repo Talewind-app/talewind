@@ -26,6 +26,18 @@ sealed interface DownloadState {
     data class Failed(val why: String) : DownloadState
 }
 
+/** How hard a download may work, so it never costs the person the sound of the book that's playing. */
+enum class DownloadPace {
+    /** Nothing is playing. */
+    FULL,
+
+    /** Something is playing. A slow phone can't keep the sound going next to a download at full speed. */
+    GENTLE,
+
+    /** The player is waiting for the server, or nearly, and needs the connection for itself. */
+    HOLD,
+}
+
 /**
  * Server books kept on the phone. Each has a directory, whose files say how far it got, so downloads
  * carry on after the app or the phone restarts:
@@ -38,6 +50,9 @@ class Downloads(private val context: Context) {
     private val skipped = context.getSharedPreferences("downloads", Context.MODE_PRIVATE)
     private val _states = MutableStateFlow<Map<Long, DownloadState>>(emptyMap())
     val states: StateFlow<Map<Long, DownloadState>> = _states
+
+    /** Kept up to date by the player. */
+    val pace = MutableStateFlow(DownloadPace.FULL)
 
     init {
         val lib = context.library

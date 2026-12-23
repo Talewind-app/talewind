@@ -1,6 +1,7 @@
 package app.talewind
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Bundle
@@ -18,7 +19,11 @@ import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
@@ -73,7 +78,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         settings = talewind.settings
-        player = ExoPlayer.Builder(this)
+        player = ExoPlayer.Builder(this, SteadySound(this))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources()))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
@@ -84,6 +89,9 @@ class PlaybackService : MediaSessionService() {
             .build()
         player.addListener(PlaceKeeper())
         player.addListener(Playlist())
+        player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) = paceDownloads()
+        })
         attachBoost(player.audioSessionId)
         talewind.unloadBook = ::unload
         session = MediaSession.Builder(this, BookPlayer(player, settings))
@@ -104,6 +112,12 @@ class PlaybackService : MediaSessionService() {
             }
         }
         scope.launch { sleepLoop() }
+        scope.launch {
+            while (true) {
+                paceDownloads()
+                delay(500)
+            }
+        }
         scope.launch {
             var before: SleepTimer = SleepTimer.Off
             talewind.sleep.collect { now ->
@@ -157,6 +171,19 @@ class PlaybackService : MediaSessionService() {
             CommandButton.Builder(back).setDisplayName("Back ${prefs.skipBackSecs} seconds").setSessionCommand(SKIP_BACK).build(),
             CommandButton.Builder(forward).setDisplayName("Forward ${prefs.skipForwardSecs} seconds").setSessionCommand(SKIP_FORWARD).build(),
         )
+    }
+
+    /** Keeps a second or more of sound ready, so a busy phone doesn't make it stutter. */
+    @OptIn(UnstableApi::class)
+    private class SteadySound(context: Context) : DefaultRenderersFactory(context) {
+        override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+            DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioTrackBufferSizeProvider(
+                    DefaultAudioTrackBufferSizeProvider.Builder().setMinPcmBufferDurationUs(1_000_000).setMaxPcmBufferDurationUs(2_000_000).build(),
+                )
+                .build()
     }
 
     @OptIn(UnstableApi::class)
@@ -243,6 +270,18 @@ class PlaybackService : MediaSessionService() {
                 enabled = settings.now.boostVolume
             }
         }.getOrNull()
+    }
+
+    /** Playing comes before downloading, for the connection and for the phone's processor. */
+    private fun paceDownloads() {
+        val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme
+        val streams = scheme == "http" || scheme == "https"
+        val waiting = player.playbackState == Player.STATE_BUFFERING || player.totalBufferedDuration < ENOUGH_BUFFERED_MS
+        talewind.downloads.pace.value = when {
+            !player.playWhenReady || player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED -> DownloadPace.FULL
+            streams && waiting -> DownloadPace.HOLD
+            else -> DownloadPace.GENTLE
+        }
     }
 
     /** Takes a book out of the player, keeping its place, before the library changes or removes it. */
@@ -411,6 +450,7 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         talewind.sleep.value = SleepTimer.Off
         talewind.unloadBook = null
+        talewind.downloads.pace.value = DownloadPace.FULL
         boost?.release()
         session?.release()
         session = null
@@ -421,6 +461,7 @@ class PlaybackService : MediaSessionService() {
     private companion object {
         const val SAVE_EVERY_MS = 10_000L
         const val SEND_EVERY_SAVES = 3
+        const val ENOUGH_BUFFERED_MS = 20_000L
         const val SEND_MOVE_AFTER_MS = 1_500L
         const val STALE_AFTER_MS = 30_000L
         const val FADE_SECS = 5
