@@ -31,8 +31,16 @@ class MainActivity : ComponentActivity() {
                 val bars = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             }
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) { TalewindRoot(vm, library, servers) }
+            val supporter by talewind.supporter.collectAsState()
+            val colors = if (supporter) prefs.colors else ColorChoice.Standard
+            MaterialTheme(colorScheme = remember(colors, dark) { colorsOf(colors, dark) }) { TalewindRoot(vm, library, servers) }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // It may have been bought, or removed, while Talewind was in the background.
+        talewind.supporter.value = Supporter.installed(this)
     }
 
     override fun onStart() {

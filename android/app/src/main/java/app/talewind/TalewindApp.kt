@@ -29,6 +29,12 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         private set
     val loader by lazy { BookLoader(this) }
 
+    /** Whether the extras are unlocked. */
+    val supporter by lazy { MutableStateFlow(Supporter.installed(this)) }
+
+    /** The speed to play at: what was picked, within what's unlocked. The pick itself stays saved. */
+    fun allowedSpeed(picked: Float) = if (supporter.value) picked else picked.coerceAtMost(Supporter.FREE_SPEED)
+
     /** The sleep timer. The player service counts it down, so it works with the screen closed. */
     val sleep = MutableStateFlow<SleepTimer>(SleepTimer.Off)
 

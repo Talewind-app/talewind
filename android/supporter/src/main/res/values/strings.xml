@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Talewind Supporter</string>
+    <string name="thanks">Thank you for supporting Talewind!</string>
+    <string name="about">Speeds above 2×, extra colors and extra app icons are now unlocked in Talewind. Keep this app installed to keep them.</string>
+    <string name="about_missing">Install Talewind to use speeds above 2×, extra colors and extra app icons. Keep this app installed to keep them.</string>
+    <string name="open">Open Talewind</string>
+    <string name="get">Get Talewind</string>
+    <color name="icon_background">#FFB7791F</color>
+</resources>

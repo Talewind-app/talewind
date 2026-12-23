@@ -87,7 +87,7 @@ class BookLoader(private val context: Context) {
 
     private fun ready(book: Book, items: List<MediaItem>): LoadedBook {
         val prefs = context.talewind.settings.now
-        return LoadedBook(book, items, startOf(book, prefs), if (prefs.globalSpeedOn) prefs.globalSpeed else book.speed)
+        return LoadedBook(book, items, startOf(book, prefs), context.talewind.allowedSpeed(if (prefs.globalSpeedOn) prefs.globalSpeed else book.speed))
     }
 
     /** A finished book starts over; others step back a little, more after a longer break. */

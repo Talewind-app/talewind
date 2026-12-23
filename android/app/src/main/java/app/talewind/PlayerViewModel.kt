@@ -119,7 +119,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun refresh() = getApplication<TalewindApp>().libraryChanged()
 
     private fun show(book: Book) {
-        val speed = if (settings.now.globalSpeedOn) settings.now.globalSpeed else book.speed
+        val speed = getApplication<TalewindApp>().allowedSpeed(if (settings.now.globalSpeedOn) settings.now.globalSpeed else book.speed)
         _ui.value = _ui.value.copy(book = book, speed = speed, positionSecs = book.positionSecs, durationSecs = book.durationSecs)
         showChapters()
     }
@@ -310,7 +310,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun globalSpeedChanged(on: Boolean) {
         settings.update { it.copy(globalSpeedOn = on, globalSpeed = if (on) _ui.value.speed else it.globalSpeed) }
         val book = _ui.value.book?.let { lib.book(it.id) } ?: return
-        val speed = if (on) settings.now.globalSpeed else book.speed
+        val speed = getApplication<TalewindApp>().allowedSpeed(if (on) settings.now.globalSpeed else book.speed)
         controller?.setPlaybackSpeed(speed)
         _ui.value = _ui.value.copy(speed = speed)
     }

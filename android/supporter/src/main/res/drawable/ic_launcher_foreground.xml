@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Talewind launcher foreground: open book with a play button and wind (design/icons/talewind-android.svg). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.155"
+        android:scaleY="0.155"
+        android:translateX="13.39"
+        android:translateY="18.5">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M120,140 Q190,120 256,156 L256,392 Q190,356 120,376Z" />
+        <path android:fillColor="#FFFFF3DC" android:pathData="M392,140 Q322,120 256,156 L256,392 Q322,356 392,376Z" />
+        <path android:fillColor="#FFB7791F" android:pathData="M232,226 L300,274 L232,322Z" />
+        <path
+            android:pathData="M300,112 C340,96 380,104 404,86 M318,84 C350,74 372,80 392,66"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="12" />
+    </group>
+</vector>
