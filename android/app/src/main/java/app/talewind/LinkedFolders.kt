@@ -54,11 +54,17 @@ class LinkedFolders(private val app: TalewindApp) {
 
     private class Removed : Exception()
 
+    /** The message is for the person. */
+    private class CloudProblem(message: String) : IOException(message)
+
     /** Links a folder the person picked and adds its books, to the library folder `into` or the top level. */
     fun add(tree: Uri, into: Long?) {
         app.backgroundScope.launch {
             val link = try {
-                app.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                // Talewind's own provider needs no permission, and Android has none to keep for it.
+                if (tree.authority != CloudProvider.AUTHORITY) {
+                    app.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
                 val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                 val name = runCatching { Importer.displayName(app, root) }.getOrNull() ?: "Audiobooks"
                 lib.linkFolder(tree.toString(), name, tree.authority !in ON_PHONE, into)
@@ -119,7 +125,11 @@ class LinkedFolders(private val app: TalewindApp) {
                 throw e
             } catch (e: Exception) {
                 // Providers are other apps: whatever goes wrong in them ends up here.
-                val why = if (e is SecurityException) "Talewind can no longer open “${link.name}”. Add it again." else "Couldn't read all of “${link.name}”."
+                val why = when (e) {
+                    is SecurityException -> "Talewind can no longer open “${link.name}”. Add it again."
+                    is CloudProblem -> "Couldn't read all of “${link.name}”. ${e.message}"
+                    else -> "Couldn't read all of “${link.name}”."
+                }
                 _problems.update { it + (link.id to why) }
                 problem = why
             }
@@ -240,7 +250,7 @@ class LinkedFolders(private val app: TalewindApp) {
                 cursor.use { c ->
                     // Cloud apps may answer with what they have, even an error, while they fetch the rest.
                     if (c.extras?.getBoolean(DocumentsContract.EXTRA_LOADING) != true) {
-                        c.extras?.getString(DocumentsContract.EXTRA_ERROR)?.let { throw IOException(it) }
+                        c.extras?.getString(DocumentsContract.EXTRA_ERROR)?.let { throw if (tree.authority == CloudProvider.AUTHORITY) CloudProblem(it) else IOException(it) }
                         return buildList {
                             while (c.moveToNext()) {
                                 val id = c.getString(0)

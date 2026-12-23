@@ -13,6 +13,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "DROPBOX_APP_KEY", "\"${providers.gradleProperty("dropboxAppKey").getOrElse("")}\"")
+        buildConfigField("String", "PCLOUD_CLIENT_ID", "\"${providers.gradleProperty("pcloudClientId").getOrElse("")}\"")
     }
     signingConfigs {
         // Shared throwaway key, so any debug build can update another in place. Never use it for a release.
@@ -23,7 +25,10 @@ android {
             keyPassword = "android"
         }
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

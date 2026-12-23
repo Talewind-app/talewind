@@ -69,6 +69,7 @@ fun LibraryScreen(
     val checking by LocalContext.current.talewind.linked.progress.collectAsState()
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) library.importFiles(it) }
     val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(library::linkFolder) }
+    PickAfterSignIn(tree::launch)
     BackHandler(enabled = ui.selecting || ui.query != null || ui.folder != null, onBack = library::back)
 
     Scaffold(
@@ -147,7 +148,7 @@ fun LibraryScreen(
             }
         }
     }
-    if (askCloud) CloudFolderDialog(onDone = { askCloud = false }, onPick = { tree.launch(null) })
+    if (askCloud) CloudFolderDialog(onDone = { askCloud = false }, onPick = tree::launch)
     ask?.let { Question(it, ui, library, onDone = { ask = null }) }
 }
 
