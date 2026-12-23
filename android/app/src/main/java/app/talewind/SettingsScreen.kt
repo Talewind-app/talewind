@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(player: PlayerViewModel, onBack: () -> Unit) {
+fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
     val app = LocalContext.current.talewind
     val settings = app.settings
     val p by settings.prefs.collectAsState()
@@ -29,8 +29,12 @@ fun SettingsScreen(player: PlayerViewModel, onBack: () -> Unit) {
         topBar = {
             TopAppBar(title = { Text("Settings") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to library") } })
         },
+        snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
+            Heading("Library folders")
+            LinkedFolderSettings()
+
             Heading("Skipping")
             val seconds = listOf(5, 10, 15, 20, 30, 45, 60, 90, 120).map { it to "$it seconds" }
             Choice("Skip back", p.skipBackSecs, seconds) { v -> settings.update { it.copy(skipBackSecs = v) } }
@@ -46,9 +50,6 @@ fun SettingsScreen(player: PlayerViewModel, onBack: () -> Unit) {
             Toggle("Play the next book", p.autoplay, "When a book ends, go on with the next one in the same folder.") { v -> settings.update { it.copy(autoplay = v) } }
             if (p.autoplay) Toggle("Include finished books", p.autoplayFinished) { v -> settings.update { it.copy(autoplayFinished = v) } }
             Toggle("Restart the sleep timer", p.autoSleep, "Starts your last sleep timer again whenever you press play.") { v -> settings.update { it.copy(autoSleep = v) } }
-
-            Heading("Library folders")
-            LinkedFolderSettings()
 
             Heading("Downloads")
             Toggle("Download server books you play", p.autoDownload, "Keeps the whole book on your phone, so it plays without a connection.") { v -> settings.update { it.copy(autoDownload = v) } }

@@ -70,7 +70,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     when {
         showPlayer -> PlayerScreen(vm, snackbar)
         screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
-        screen == Screen.Settings -> SettingsScreen(vm, onBack = toLibrary)
+        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary)
         else -> LibraryScreen(library, vm, snackbar, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
     }
 }
