@@ -5,12 +5,16 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.ServiceInfo
-import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.DocumentsContract.Document
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
@@ -48,45 +52,53 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     override suspend fun doWork(): Result = oneAtATime.withLock {
         withContext(quietly) {
-            while (true) {
-                val id = downloads.next() ?: break
-                val book = app.library.book(id)
-                if (book == null) {
-                    downloads.forget(id)
+            try {
+                work()
+            } finally {
+                downloads.letGo()
+            }
+        }
+    }
+
+    private suspend fun work(): Result {
+        while (true) {
+            val id = downloads.takeNext() ?: break
+            val book = app.library.book(id)
+            if (book == null) {
+                downloads.forget(id)
+                continue
+            }
+            try {
+                // Android can refuse this when the app isn't open. The download goes on, in shorter turns.
+                runCatching { setForeground(info(book.title, 0f)) }
+                if (book.cloud) downloadFromCloud(book) else download(book)
+                if (downloads.isWanted(id)) downloads.finish(id)
+            } catch (e: CancellationException) {
+                if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
+                throw e
+            } catch (e: GiveUp) {
+                downloads.fail(id, e.message.orEmpty())
+            } catch (e: ServerException.Unreachable) {
+                if (downloads.isWanted(id)) downloads.set(id, DownloadState.Retrying)
+                return Result.retry()
+            } catch (e: ServerException) {
+                downloads.fail(id, e.message.orEmpty())
+            } catch (e: IOException) {
+                if (book.cloud && runAttemptCount >= CLOUD_RETRIES) {
+                    downloads.fail(id, "Couldn't get this book from your cloud storage. Check that its app is still signed in and that the files are still there.")
                     continue
                 }
-                try {
-                    // Android can refuse this when the app isn't open. The download goes on, in shorter turns.
-                    runCatching { setForeground(info(book.title, 0f)) }
-                    if (book.cloud) downloadFromCloud(book) else download(book)
-                    if (downloads.isWanted(id)) downloads.finish(id)
-                } catch (e: CancellationException) {
-                    if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
-                    throw e
-                } catch (e: GiveUp) {
-                    downloads.fail(id, e.message.orEmpty())
-                } catch (e: ServerException.Unreachable) {
-                    if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
-                    return@withContext Result.retry()
-                } catch (e: ServerException) {
-                    downloads.fail(id, e.message.orEmpty())
-                } catch (e: IOException) {
-                    if (book.cloud && runAttemptCount >= CLOUD_RETRIES) {
-                        downloads.fail(id, "Couldn't get this book from your cloud storage. Check that its app is still signed in and that the files are still there.")
-                        continue
-                    }
-                    // The core's own words, such as an expired sign-in, come wrapped.
-                    val cause = e.cause as? ServerException
-                    if (cause != null && cause !is ServerException.Unreachable) {
-                        downloads.fail(id, cause.message.orEmpty())
-                    } else {
-                        if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
-                        return@withContext Result.retry()
-                    }
+                // The core's own words, such as an expired sign-in, come wrapped.
+                val cause = e.cause as? ServerException
+                if (cause != null && cause !is ServerException.Unreachable) {
+                    downloads.fail(id, cause.message.orEmpty())
+                } else {
+                    if (downloads.isWanted(id)) downloads.set(id, DownloadState.Retrying)
+                    return Result.retry()
                 }
             }
-            Result.success()
         }
+        return Result.success()
     }
 
     private suspend fun download(book: Book) {
@@ -123,14 +135,11 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         files.forEachIndexed { i, f ->
             if (!local[i].exists()) {
                 val onProgress = { part: Double -> progress(book, ((before + part * weights[i]) / weights.sum()).toFloat()) }
-                patiently {
-                    val own = ownCloud(f.uri)
-                    if (own == null) {
-                        copy(Uri.parse(f.uri), sizes[i], local[i], onProgress)
-                    } else {
-                        // Goes on where it broke off, which other apps' files can't.
-                        fetch(inCloud { own.first.downloadUrl(own.second) }, local[i], onProgress)
-                    }
+                val own = ownCloud(f.uri)
+                if (own == null) {
+                    copyStubbornly(book, Uri.parse(f.uri), sizes[i], local[i], onProgress)
+                } else {
+                    patiently { fetch(inCloud { own.first.downloadUrl(own.second) }, local[i], onProgress) }
                 }
             }
             before += weights[i]
@@ -188,20 +197,59 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
     }
 
-    /** Starts over after a break: these files can't be asked for from the middle. */
-    private suspend fun copy(uri: Uri, size: Long?, file: File, onProgress: (Double) -> Unit) = coroutineScope {
+    /**
+     * Copies a file out of another app, again when it breaks off. Gives up once that keeps happening at the same
+     * place, or every time from the start, rather than fetching the same megabytes over and over.
+     */
+    private suspend fun copyStubbornly(book: Book, uri: Uri, size: Long?, file: File, onProgress: (Double) -> Unit) {
+        while (true) {
+            // Counted before it starts, so being stopped by Android halfway counts too.
+            val tries = downloads.tries(book.id) + 1
+            if (tries > MAX_TRIES) throw GiveUp(brokeOff(File(file.path + ".part"), size, null))
+            downloads.setTries(book.id, tries)
+            try {
+                copy(uri, size, file, onProgress) { downloads.setTries(book.id, 0) }
+                downloads.setTries(book.id, 0)
+                return
+            } catch (e: IOException) {
+                Log.w("Talewind", "Cloud file broke off", e)
+                if (downloads.tries(book.id) >= MAX_TRIES) throw GiveUp(brokeOff(File(file.path + ".part"), size, e))
+                if (downloads.isWanted(book.id)) downloads.set(book.id, DownloadState.Retrying)
+                // Cloud apps that were asleep refuse at first, while they connect.
+                delay(WAIT_MS * tries * tries)
+            }
+        }
+    }
+
+    private fun brokeOff(part: File, size: Long?, why: IOException?): String {
+        val at = if (size != null && part.length() > 0) " at ${part.length() * 100 / size}%" else ""
+        val said = why?.message?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return "The download kept breaking off$at, so Talewind stopped trying$said. Check that your cloud's app is signed in and can open this book, then download it again."
+    }
+
+    /** Goes on where it broke off if the other app allows that, and starts over if it doesn't. */
+    private suspend fun copy(uri: Uri, size: Long?, file: File, onProgress: (Double) -> Unit, onFurther: () -> Unit) = coroutineScope {
         val part = File(file.path + ".part")
+        val version = File(file.path + ".version")
         val signal = CancellationSignal()
-        var input: AssetFileDescriptor? = null
+        var input: ParcelFileDescriptor? = null
         // Opening and reading block, so stopping the download has to pull the file out from under them, on another thread.
         val stop = launch(Dispatchers.IO) { try { awaitCancellation() } finally { signal.cancel(); runCatching { input?.close() } } }
         try {
             inProvider {
-                val source = app.contentResolver.openAssetFileDescriptor(uri, "r", signal) ?: throw IOException("No answer")
+                val now = versionOf(uri)
+                val source = app.contentResolver.openFileDescriptor(uri, "r", signal) ?: throw IOException("No answer")
                 input = source
                 var written = 0L
-                source.createInputStream().use { from ->
-                    FileOutputStream(part).use { out ->
+                ParcelFileDescriptor.AutoCloseInputStream(source).use { from ->
+                    // Only the same file can be joined to what's there already.
+                    val have = if (now != null && version.exists() && version.readText() == now) part.length() else 0
+                    val movable = moveTo(source, if (size != null && have < size) have else 0)
+                    val start = if (movable && size != null && have < size) have else 0
+                    if (now != null) version.writeText(now) else version.delete()
+                    written = start
+                    var counted = !movable || now == null
+                    FileOutputStream(part, start > 0).use { out ->
                         val buffer = ByteArray(128 * 1024)
                         while (true) {
                             currentCoroutineContext().ensureActive()
@@ -210,16 +258,19 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             if (n < 0) break
                             out.write(buffer, 0, n)
                             written += n
+                            if (!counted && written - start > FURTHER_BYTES) {
+                                counted = true
+                                onFurther()
+                            }
                             if (size != null) onProgress((written.toDouble() / size).coerceAtMost(1.0))
                         }
                         out.fd.sync()
                     }
-                    // An app that breaks off halfway looks just like the end of the file.
-                    source.parcelFileDescriptor.checkError()
                 }
                 if (written == 0L || (size != null && written < size)) throw IOException("Cut off")
             }
             if (!part.renameTo(file)) throw IOException("Couldn't keep the file")
+            version.delete()
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
             throw e
@@ -227,6 +278,19 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             stop.cancel()
         }
     }
+
+    /** Whether reading can start at `position`. Some apps only hand files out from start to end, through a pipe. */
+    private fun moveTo(file: ParcelFileDescriptor, position: Long): Boolean = try {
+        Os.lseek(file.fileDescriptor, position, OsConstants.SEEK_SET) == position
+    } catch (e: ErrnoException) {
+        false
+    }
+
+    /** Tells one version of a file from another; null if the app that has it doesn't say when it changed. */
+    private fun versionOf(uri: Uri): String? =
+        app.contentResolver.query(uri, arrayOf(Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED), null, null, null)?.use {
+            if (!it.moveToFirst() || it.isNull(0) || it.isNull(1)) null else "${it.getLong(0)}/${it.getLong(1)}"
+        }
 
     private suspend fun fetch(url: String, file: File, onProgress: (Double) -> Unit) = coroutineScope {
         val part = File(file.path + ".part")
@@ -341,6 +405,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         const val NOTIFICATION = 4001
         const val GENTLE_BYTES_PER_SEC = 1024 * 1024
         const val CLOUD_RETRIES = 3
+        const val MAX_TRIES = 5
+        const val WAIT_MS = 2000L
+        const val FURTHER_BYTES = 1024 * 1024
         const val ROOM_LEFT = 200L * 1024 * 1024
     }
 }
