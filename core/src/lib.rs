@@ -4,6 +4,7 @@ uniffi::setup_scaffolding!();
 
 pub mod chapters;
 pub mod library;
+pub mod linked;
 pub mod servers;
 pub mod shelves;
 pub mod sleep_timer;

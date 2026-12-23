@@ -14,9 +14,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
@@ -83,7 +86,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     override fun onPlayerError(error: PlaybackException) {
                         // The core's own words (such as an expired sign-in) are nested inside the player's error.
                         val cause = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is ServerException }
-                        message.value = cause?.message ?: "Couldn't play this book (${error.errorCodeName})."
+                        message.value = cause?.message ?: whyNotPlayed(error)
                     }
                 })
                 // The service may still be playing from before this screen existed.
@@ -95,6 +98,22 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             syncWithServers()
             tickLoop()
         }
+    }
+
+    private fun whyNotPlayed(error: PlaybackException) = when {
+        error.errorCode in listOf(
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        ) -> "Couldn't play this book. The file is damaged, or it's a kind Talewind can't play."
+        // A missing file in a folder the person added comes as an unspecified error.
+        _ui.value.book?.server == null && error.errorCode in listOf(
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        ) -> "Couldn't open this book's file. It may have been moved or deleted."
+        else -> "Couldn't play this book (${error.errorCodeName})."
     }
 
     fun refresh() = getApplication<TalewindApp>().libraryChanged()
@@ -189,15 +208,41 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
         opening = viewModelScope.launch {
             try {
-                val loaded = getApplication<TalewindApp>().loader.load(book.id) ?: return@launch
-                c.open(loaded)
-                show(loaded.book)
-                refresh()
+                open(c, book.id)
+            } catch (e: DownloadNeeded) {
+                message.value = e.message
+                playOnceDownloaded(c, book.id)
             } catch (e: ServerException) {
                 message.value = e.message
-            } catch (e: SignInNeeded) {
+            } catch (e: NotReady) {
                 message.value = e.message
             }
+        }
+    }
+
+    private suspend fun open(c: MediaController, bookId: Long) {
+        val loaded = getApplication<TalewindApp>().loader.load(bookId) ?: return
+        c.open(loaded)
+        show(loaded.book)
+        refresh()
+    }
+
+    /** Playing anything else calls this off, and so does a long wait or leaving the app: sound would come as a surprise. */
+    private suspend fun playOnceDownloaded(c: MediaController, bookId: Long) {
+        val app = getApplication<TalewindApp>()
+        val state = withTimeoutOrNull(AUTO_PLAY_WITHIN_MS) {
+            app.downloads.states.map { it[bookId] }.first { it == null || it == DownloadState.Done || it is DownloadState.Failed }
+        }
+        when (state) {
+            DownloadState.Done -> if (app.onScreen) {
+                try {
+                    open(c, bookId)
+                } catch (e: NotReady) { // Its download was removed at the last moment.
+                    message.value = e.message
+                }
+            }
+            is DownloadState.Failed -> message.value = state.why
+            else -> {}
         }
     }
 
@@ -304,5 +349,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         /** Exactly on the start, rounding can land in the chapter before. */
         const val CHAPTER_LEAD_SECS = 0.01
+        const val AUTO_PLAY_WITHIN_MS = 10 * 60_000L
     }
 }

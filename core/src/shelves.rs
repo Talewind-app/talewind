@@ -6,6 +6,7 @@ use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS};
 use crate::Chapter;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::HashMap;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS folders (
@@ -101,7 +102,7 @@ fn all_books(c: &Connection) -> rusqlite::Result<Vec<Book>> {
     c.prepare(&format!("SELECT {BOOK_COLS} FROM books"))?.query_map([], row_to_book)?.collect()
 }
 
-fn get_book(c: &Connection, id: i64) -> rusqlite::Result<Option<Book>> {
+pub(crate) fn get_book(c: &Connection, id: i64) -> rusqlite::Result<Option<Book>> {
     c.query_row(&format!("SELECT {BOOK_COLS} FROM books WHERE id = ?1"), [id], row_to_book).optional()
 }
 
@@ -129,7 +130,7 @@ fn fill_totals(folders: &mut [Folder], books: &[Book]) {
     }
 }
 
-fn write_chapters(c: &Connection, book_id: i64, chapters: &[Chapter]) -> rusqlite::Result<()> {
+pub(crate) fn write_chapters(c: &Connection, book_id: i64, chapters: &[Chapter]) -> rusqlite::Result<()> {
     c.execute("DELETE FROM chapters WHERE book_id = ?1", [book_id])?;
     let mut s = c.prepare("INSERT INTO chapters (book_id, idx, title, start, duration) VALUES (?1, ?2, ?3, ?4, ?5)")?;
     for (i, ch) in chapters.iter().enumerate() {
@@ -145,7 +146,7 @@ fn read_chapters_of(c: &Connection, book_id: i64) -> rusqlite::Result<Vec<Chapte
 }
 
 /// The book's files with their own chapters, relative to each file.
-fn files_of(c: &Connection, book: &Book) -> rusqlite::Result<Vec<AudioFile>> {
+pub(crate) fn files_of(c: &Connection, book: &Book) -> rusqlite::Result<Vec<AudioFile>> {
     let mut s = c.prepare("SELECT uri, title, duration FROM book_files WHERE book_id = ?1 ORDER BY idx")?;
     let rows = s.query_map([book.id], |r| Ok(AudioFile { uri: r.get(0)?, title: r.get(1)?, duration_secs: r.get(2)?, chapters: vec![] }))?;
     let mut files = rows.collect::<Result<Vec<_>, _>>()?;
@@ -186,6 +187,11 @@ fn insert_volume(tx: &Transaction, title: &str, author: Option<&str>, files: &[A
     Ok((id, added))
 }
 
+/// Text as searches compare it: "Gamma" finds "Gämma", and the other way around.
+fn search_key(text: &str) -> String {
+    text.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+}
+
 #[uniffi::export]
 impl BookLibrary {
     /// What one level of the library shows. With a search, it looks through everything below it.
@@ -195,14 +201,14 @@ impl BookLibrary {
             (all_folders(&c)?, all_books(&c)?)
         };
         fill_totals(&mut folders, &books);
-        let query = query.trim().to_lowercase();
+        let query = search_key(query.trim());
         if query.is_empty() {
             folders.retain(|f| f.parent_id == folder && filter == BookFilter::All);
             books.retain(|b| b.folder_id == folder);
         } else {
             let parents: HashMap<i64, Option<i64>> = folders.iter().map(|f| (f.id, f.parent_id)).collect();
             let below = |parent: Option<i64>| folder.is_none_or(|f| ancestry(&parents, parent).contains(&f));
-            let found = |text: &str| text.to_lowercase().contains(&query);
+            let found = |text: &str| search_key(text).contains(&query);
             folders.retain(|f| filter == BookFilter::All && below(f.parent_id) && found(&f.name));
             books.retain(|b| below(b.folder_id) && (found(&b.title) || b.author.as_deref().is_some_and(found)));
         }
@@ -362,14 +368,14 @@ impl BookLibrary {
     }
 
     /// Joins local books into one, in the order given, keeping bookmarks and the place in the one
-    /// played last. Server books can't be joined. Returns `None` when there's nothing to join.
+    /// played last. Server and cloud books can't be joined. Returns `None` when there's nothing to join.
     pub fn combine(&self, books: &[i64], title: String) -> Result<Option<Book>, LibraryError> {
         let mut c = self.conn();
         let tx = c.transaction()?;
         let mut parts = Vec::new();
         for id in books {
             match get_book(&tx, *id)? {
-                Some(b) if b.remote_item.is_none() => parts.push(b),
+                Some(b) if b.remote_item.is_none() && !b.cloud => parts.push(b),
                 _ => return Ok(None),
             }
         }
@@ -408,11 +414,11 @@ impl BookLibrary {
     }
 
     /// Turns a volume back into a folder with one book per file, keeping the place and the bookmarks.
-    /// Returns the folder, or `None` if the book isn't a volume.
+    /// Returns the folder, or `None` if the book isn't a volume or is in the cloud.
     pub fn split_volume(&self, id: i64) -> Result<Option<i64>, LibraryError> {
         let mut c = self.conn();
         let tx = c.transaction()?;
-        let Some(book) = get_book(&tx, id)?.filter(|b| b.uri.starts_with("volume:")) else { return Ok(None) };
+        let Some(book) = get_book(&tx, id)?.filter(|b| b.uri.starts_with("volume:") && !b.cloud) else { return Ok(None) };
         tx.execute("INSERT INTO folders (name, parent_id) VALUES (?1, ?2)", params![book.title, book.folder_id])?;
         let folder = tx.last_insert_rowid();
         let files = files_of(&tx, &book)?;
@@ -483,6 +489,19 @@ mod tests {
         assert_eq!(l.folder(inner).unwrap().unwrap().parent_id, None);
         assert_eq!(l.delete_folder(inner, true).unwrap(), [a]);
         assert_eq!(l.books().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_ignores_accents_and_case() {
+        let l = lib();
+        // The second title spells its accent as a separate character, as some files do.
+        add(&l, "Gämma Störy", 1.0);
+        add(&l, "Cafe\u{301} Noir", 1.0);
+        let find = |q: &str| l.shelf(None, SortBy::Title, BookFilter::All, q.into()).unwrap().books.len();
+        for q in ["gamma story", "GÄMMA", "gämma", "café", "CAFE"] {
+            assert_eq!(find(q), 1, "{q}");
+        }
+        assert_eq!(find("delta"), 0);
     }
 
     #[test]

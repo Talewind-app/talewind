@@ -17,17 +17,28 @@ import uniffi.talewind_core.smartRewind
 /** A book ready for the player, with its chapters already in the library. */
 class LoadedBook(val book: Book, val items: List<MediaItem>, val startSecs: Double, val speed: Float)
 
-class SignInNeeded(server: String) : Exception("Sign in to $server to play this book.")
+/** The book can't play yet. The message is for the person. */
+sealed class NotReady(message: String) : Exception(message)
+
+class SignInNeeded(server: String) : NotReady("Sign in to $server to play this book.")
+
+/** The book is in cloud storage. Its download has been asked for. */
+class DownloadNeeded(title: String, wifiOnly: Boolean) :
+    NotReady(if (wifiOnly) "“$title” downloads over Wi-Fi and then plays." else "Downloading “$title”. It plays when it's ready.")
 
 /** Gets books ready to play, for the screens and for the player's own autoplay. */
 class BookLoader(private val context: Context) {
     private val lib = context.library
 
-    /** Throws [ServerException] or [SignInNeeded]. Returns null if the book was removed. */
+    /** Throws [ServerException] or [NotReady]. Returns null if the book was removed. */
     suspend fun load(bookId: Long): LoadedBook? = withContext(Dispatchers.IO) {
         val book = lib.book(bookId) ?: return@withContext null
         val itemId = book.remoteItem
-        if (itemId == null) loadLocal(book) else loadFromServer(book, itemId)
+        when {
+            itemId != null -> loadFromServer(book, itemId)
+            book.cloud -> loadFromCloud(book)
+            else -> loadLocal(book)
+        }
     }
 
     private fun loadLocal(book: Book): LoadedBook {
@@ -38,6 +49,16 @@ class BookLoader(private val context: Context) {
         }
         if (!Covers.has(context, book.id)) files.firstOrNull()?.let { Importer.saveEmbeddedCover(context, book.id, it.uri) }
         return ready(book, localBookItems(book, files, Covers.of(context, book)))
+    }
+
+    private fun loadFromCloud(book: Book): LoadedBook {
+        val app = context.talewind
+        val tracks = app.downloads.tracks(book.id)
+        if (tracks == null) {
+            app.downloads.request(book.id)
+            throw DownloadNeeded(book.title, app.settings.now.downloadOnWifiOnly)
+        }
+        return ready(book, serverBookItems(book, tracks, Covers.of(context, book)))
     }
 
     private suspend fun loadFromServer(book: Book, itemId: String): LoadedBook? = coroutineScope {

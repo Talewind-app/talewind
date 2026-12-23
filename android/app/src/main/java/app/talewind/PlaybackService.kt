@@ -300,7 +300,7 @@ class PlaybackService : MediaSessionService() {
                 talewind.loader.load(next.id)
             } catch (e: ServerException) {
                 null
-            } catch (e: SignInNeeded) {
+            } catch (e: NotReady) {
                 null
             }
             // The person may have picked something else, or pressed pause, while it loaded.

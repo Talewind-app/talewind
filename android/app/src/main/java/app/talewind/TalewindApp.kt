@@ -25,6 +25,8 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         private set
     lateinit var downloads: Downloads
         private set
+    lateinit var linked: LinkedFolders
+        private set
     val loader by lazy { BookLoader(this) }
 
     /** The sleep timer. The player service counts it down, so it works with the screen closed. */
@@ -38,6 +40,9 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
 
     fun libraryChanged() = libraryChanges.update { it + 1 }
 
+    /** The app is open in front of the person. */
+    @Volatile var onScreen = false
+
     /** For work that must outlive a screen or the player, such as sending progress to a server. */
     val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -47,6 +52,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         servers = ServerAccounts(this)
         settings = Settings(this)
         downloads = Downloads(this)
+        linked = LinkedFolders(this)
     }
 
     /** For everything fetched from a server outside the core and the player: covers and downloads. */

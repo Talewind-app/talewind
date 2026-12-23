@@ -39,9 +39,9 @@ enum class DownloadPace {
 }
 
 /**
- * Server books kept on the phone. Each has a directory, whose files say how far it got, so downloads
+ * Server and cloud books kept on the phone. Each has a directory, whose files say how far it got, so downloads
  * carry on after the app or the phone restarts:
- * `wanted` while it's to be downloaded, `tracks` once the server said what's in it, `0.part` for a
+ * `wanted` while it's to be downloaded, `tracks` once it's known what's in it, `0.part` for a
  * file underway, `0` for a finished one, `done` when they all are, and `failed` with the reason.
  */
 class Downloads(private val context: Context) {
@@ -60,7 +60,7 @@ class Downloads(private val context: Context) {
         for (dir in root.listFiles().orEmpty()) {
             val id = dir.name.toLongOrNull()
             // Left behind when the app was stopped while it removed a book.
-            if (id == null || lib.book(id)?.server == null) dir.deleteRecursively() else read(id)?.let { found[id] = it }
+            if (id == null || lib.book(id)?.downloadable != true) dir.deleteRecursively() else read(id)?.let { found[id] = it }
         }
         _states.value = found
     }
@@ -86,10 +86,11 @@ class Downloads(private val context: Context) {
         .minByOrNull { it.second }?.first
 
     fun request(bookId: Long) {
-        if (_states.value[bookId] == DownloadState.Done || isWanted(bookId)) return
+        if (isWanted(bookId) || tracks(bookId) != null) return
         skipped.edit().remove("$bookId").apply()
         val d = dir(bookId).apply { mkdirs() }
         File(d, "failed").delete()
+        File(d, "done").delete()
         File(d, "wanted").createNewFile()
         set(bookId, DownloadState.Waiting)
         start()
@@ -100,7 +101,7 @@ class Downloads(private val context: Context) {
         if (context.talewind.settings.now.autoDownload && !skipped.contains("${book.id}")) request(book.id)
     }
 
-    /** Stops a download or removes a finished one. The book stays in the library and streams again. */
+    /** Stops a download or removes a finished one. The book stays in the library and streams, or downloads, again. */
     fun remove(bookId: Long) {
         if (_states.value[bookId] == null) return
         // Its next file would be missing.
