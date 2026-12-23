@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import uniffi.talewind_core.CloudKind
 import uniffi.talewind_core.LinkedFolder
 
-/** Where to find a cloud folder: in Dropbox or pCloud, signed in to from here, or in another app. */
+/** Where to find a cloud folder: in Dropbox, signed in to from here, or in another app. */
 @Composable
 fun CloudFolderDialog(onDone: () -> Unit, onPick: (Uri?) -> Unit) {
     val links = LocalUriHandler.current
@@ -48,13 +48,13 @@ fun CloudFolderDialog(onDone: () -> Unit, onPick: (Uri?) -> Unit) {
                 Text(
                     if (direct) {
                         "Books are downloaded when you play them.\n\n" +
-                            "For other cloud storage, open the menu in the corner of Android's folder picker. Apps that share their folders are listed there, " +
-                            "such as the free app Round Sync, once “Enable Content Provider Preview” is on in its settings."
+                            "Using pCloud or another cloud? Install its app and sign in, then open the menu in the corner of Android's folder picker. " +
+                            "Not in that menu? The free app Round Sync connects to many more, once “Enable Content Provider Preview” is on in its settings."
                     } else {
-                        "Next, open the menu in the corner of Android's folder picker, choose your cloud storage and then your audiobook folder. " +
+                        "With your cloud storage's app installed and signed in, open the menu in the corner of Android's folder picker, choose your cloud storage and then your audiobook folder. " +
                             "Books are downloaded when you play them.\n\n" +
                             "Not in the menu? Some apps, Dropbox among them, don't share their folders. The free app Round Sync connects to " +
-                            "Dropbox, pCloud and many others. Turn on “Enable Content Provider Preview” in its settings, and they're in that menu too."
+                            "Dropbox and many others. Turn on “Enable Content Provider Preview” in its settings, and they're in that menu too."
                     },
                 )
             }
@@ -82,7 +82,7 @@ fun PickAfterSignIn(pick: (Uri?) -> Unit) {
     }
 }
 
-/** In the settings: Dropbox and pCloud, to sign in to and out of. */
+/** In the settings: accounts to sign in to and out of. */
 @Composable
 private fun CloudAccountSettings(pick: (Uri?) -> Unit) {
     val context = LocalContext.current

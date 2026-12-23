@@ -136,7 +136,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         app.libraryChanged()
     }
 
-    /** The account and path of a file in Dropbox or pCloud that Talewind signed in to itself; null for other apps' files. */
+    /** The account and path of a file in an account Talewind signed in to itself; null for other apps' files. */
     private fun ownCloud(uri: String): Pair<CloudClient, String>? {
         val doc = CloudDoc.of(Uri.parse(uri)) ?: return null
         val client = app.clouds.client(doc.kind) ?: throw GiveUp("Sign in to ${doc.kind.label} in the settings to download this book.")

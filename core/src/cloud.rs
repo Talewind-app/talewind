@@ -1,5 +1,5 @@
-//! Cloud storage that Talewind signs in to itself: Dropbox and pCloud. Their own Android apps can't
-//! be counted on to share folders, so this lists the folders and finds where to download the files.
+//! Cloud storage that Talewind signs in to itself, because its own Android app doesn't share folders:
+//! Dropbox. This lists the folders and finds where to download the files.
 //!
 //! Files and folders go by their path, `/` between names and empty for the top. Calls block, so run
 //! them off the UI thread.
@@ -15,32 +15,27 @@ use ureq::Agent;
 
 const DROPBOX_API: &str = "https://api.dropboxapi.com";
 const DROPBOX_SIGN_IN: &str = "https://www.dropbox.com/oauth2/authorize";
-const PCLOUD_SIGN_IN: &str = "https://my.pcloud.com/oauth2/authorize";
-/// Where the browser sends the person back to. The same addresses are registered with each service
-/// and in the Android manifest.
+/// Where the browser sends the person back to. The same address is registered with Dropbox and
+/// in the Android manifest.
 const DROPBOX_REDIRECT: &str = "talewind://dropbox";
-const PCLOUD_REDIRECT: &str = "pcloud-oauth://app.talewind";
 /// A folder with thousands of files runs to several megabytes.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum CloudKind {
     Dropbox,
-    PCloud,
 }
 
 impl CloudKind {
     fn name(self) -> &'static str {
         match self {
             CloudKind::Dropbox => "Dropbox",
-            CloudKind::PCloud => "pCloud",
         }
     }
 
     fn redirect(self) -> &'static str {
         match self {
             CloudKind::Dropbox => DROPBOX_REDIRECT,
-            CloudKind::PCloud => PCLOUD_REDIRECT,
         }
     }
 }
@@ -70,12 +65,11 @@ pub struct CloudSession {
     pub kind: CloudKind,
     /// Talewind's registration with the service, which the tokens belong to.
     pub client_id: String,
-    /// Where the account lives: pCloud keeps American and European accounts apart.
+    /// The address of the service.
     pub api: String,
     /// The account's e-mail address, to show to the person.
     pub account: String,
     pub access_token: String,
-    /// Dropbox only. pCloud's tokens don't expire.
     pub refresh_token: Option<String>,
     pub expires_at: Option<i64>,
 }
@@ -108,14 +102,13 @@ pub fn cloud_sign_in_url(kind: CloudKind, client_id: String, verifier: String, s
                  &code_challenge={challenge}&client_id={id}&redirect_uri={back}&state={state}"
             )
         }
-        CloudKind::PCloud => format!("{PCLOUD_SIGN_IN}?response_type=token&client_id={id}&redirect_uri={back}&state={state}"),
     }
 }
 
 /// Which service a browser came back from, or `None` if the address is something else.
 #[uniffi::export]
 pub fn cloud_kind_of_redirect(url: String) -> Option<CloudKind> {
-    [CloudKind::Dropbox, CloudKind::PCloud].into_iter().find(|k| {
+    [CloudKind::Dropbox].into_iter().find(|k| {
         // Browsers may add a slash.
         url.strip_prefix(k.redirect()).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
     })
@@ -161,14 +154,6 @@ fn finish(kind: CloudKind, client_id: String, url: &str, verifier: &str, state: 
             }
             take_tokens(&mut session, &body)?;
         }
-        CloudKind::PCloud => {
-            session.access_token = get("access_token").ok_or_else(|| failed(&get("error").unwrap_or_default()))?;
-            let host = get("hostname").unwrap_or_else(|| "api.pcloud.com".into());
-            if !host.ends_with(".pcloud.com") || host.contains(['/', '@', ':', '?', '#']) {
-                return Err(failed("wrong host"));
-            }
-            session.api = format!("https://{host}");
-        }
     }
     let client = CloudClient { agent, session: Mutex::new(session), store: None };
     let account = client.account()?;
@@ -177,10 +162,10 @@ fn finish(kind: CloudKind, client_id: String, url: &str, verifier: &str, state: 
     Ok(session)
 }
 
-/// What a redirect says, in its query (Dropbox) or behind the `#` (pCloud).
+/// What a redirect says in its query.
 fn answer_in(url: &str) -> HashMap<String, String> {
-    let rest = url.split_once(['?', '#']).map_or("", |(_, r)| r);
-    rest.split(['&', '#', '?'])
+    let rest = url.split_once('?').map_or("", |(_, r)| r);
+    rest.split(['&', '#'])
         .filter_map(|pair| pair.split_once('='))
         .map(|(k, v)| (k.to_owned(), decode(v)))
         .collect()
@@ -207,7 +192,6 @@ fn take_tokens(s: &mut CloudSession, body: &Value) -> Result<()> {
 }
 
 enum Body<'a> {
-    None,
     Json(Value),
     Form(&'a [(&'a str, &'a str)]),
 }
@@ -221,7 +205,6 @@ fn send(agent: &Agent, kind: CloudKind, url: &str, token: Option<&str>, body: Bo
         req = req.header("Authorization", format!("Bearer {t}"));
     }
     let sent = match body {
-        Body::None => agent.run(req.method("GET").body(()).map_err(bad)?),
         Body::Json(v) => agent.run(req.method("POST").header("Content-Type", "application/json").body(v.to_string()).map_err(bad)?),
         Body::Form(fields) => {
             let text = fields.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect::<Vec<_>>().join("&");
@@ -255,63 +238,36 @@ impl CloudClient {
 
     /// Everything in a folder.
     pub fn list(&self, path: String) -> Result<Vec<CloudEntry>> {
-        let kind = self.kind();
         let mut entries = Vec::new();
-        match kind {
-            CloudKind::Dropbox => {
-                let mut page = self.dropbox("/2/files/list_folder", json!({ "path": path, "limit": 2000 }))?;
-                loop {
-                    for e in page["entries"].as_array().ok_or(CloudError::BadResponse { kind: kind.name() })? {
-                        entries.extend(entry(&path, e, e[".tag"] == "folder"));
-                    }
-                    if page["has_more"] != true {
-                        break;
-                    }
-                    page = self.dropbox("/2/files/list_folder/continue", json!({ "cursor": page["cursor"] }))?;
-                }
+        let mut page = self.dropbox("/2/files/list_folder", json!({ "path": path, "limit": 2000 }))?;
+        loop {
+            for e in page["entries"].as_array().ok_or_else(|| self.bad_response())? {
+                entries.extend(entry(&path, e));
             }
-            CloudKind::PCloud => {
-                let folder = self.pcloud("listfolder", if path.is_empty() { "/" } else { &path })?;
-                for e in folder["metadata"]["contents"].as_array().ok_or(CloudError::BadResponse { kind: kind.name() })? {
-                    entries.extend(entry(&path, e, e["isfolder"] == true));
-                }
+            if page["has_more"] != true {
+                break;
             }
+            page = self.dropbox("/2/files/list_folder/continue", json!({ "cursor": page["cursor"] }))?;
         }
         Ok(entries)
     }
 
     /// Looks up one file.
     pub fn file(&self, path: String) -> Result<CloudEntry> {
-        let found = match self.kind() {
-            CloudKind::Dropbox => self.dropbox("/2/files/get_metadata", json!({ "path": path }))?,
-            CloudKind::PCloud => self.pcloud("stat", &path)?["metadata"].take(),
-        };
+        let found = self.dropbox("/2/files/get_metadata", json!({ "path": path }))?;
         let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
-        entry(folder, &found, false).ok_or(CloudError::BadResponse { kind: self.kind().name() })
+        entry(folder, &found).ok_or_else(|| self.bad_response())
     }
 
     /// An address the file can be downloaded from, without signing in, for the next few hours. Ask
     /// again for each download.
     pub fn download_url(&self, path: String) -> Result<String> {
-        let bad = CloudError::BadResponse { kind: self.kind().name() };
-        match self.kind() {
-            CloudKind::Dropbox => text(&self.dropbox("/2/files/get_temporary_link", json!({ "path": path }))?["link"]).ok_or(bad),
-            CloudKind::PCloud => {
-                let link = self.pcloud("getfilelink", &path)?;
-                match (text(&link["hosts"][0]), text(&link["path"])) {
-                    (Some(host), Some(path)) => Ok(format!("https://{host}{path}")),
-                    _ => Err(bad),
-                }
-            }
-        }
+        text(&self.dropbox("/2/files/get_temporary_link", json!({ "path": path }))?["link"]).ok_or_else(|| self.bad_response())
     }
 
     /// Makes the service forget this sign-in. The app forgets it whether or not this works.
     pub fn sign_out(&self) -> Result<()> {
-        match self.kind() {
-            CloudKind::Dropbox => self.dropbox("/2/auth/token/revoke", Value::Null).map(|_| ()),
-            CloudKind::PCloud => self.pcloud("logout", "").map(|_| ()),
-        }
+        self.dropbox("/2/auth/token/revoke", Value::Null).map(|_| ())
     }
 }
 
@@ -320,12 +276,12 @@ impl CloudClient {
         self.session.lock().unwrap().kind
     }
 
+    fn bad_response(&self) -> CloudError {
+        CloudError::BadResponse { kind: self.kind().name() }
+    }
+
     fn account(&self) -> Result<String> {
-        let email = match self.kind() {
-            CloudKind::Dropbox => self.dropbox("/2/users/get_current_account", Value::Null)?["email"].take(),
-            CloudKind::PCloud => self.pcloud("userinfo", "")?["email"].take(),
-        };
-        Ok(text(&email).unwrap_or_default())
+        Ok(text(&self.dropbox("/2/users/get_current_account", Value::Null)?["email"]).unwrap_or_default())
     }
 
     fn dropbox(&self, call: &str, args: Value) -> Result<Value> {
@@ -349,23 +305,6 @@ impl CloudClient {
                 409 if why.contains("not_found") => return Err(CloudError::NotFound { kind: name }),
                 _ => return Err(CloudError::Refused { kind: name, code: status.into() }),
             }
-        }
-    }
-
-    /// pCloud answers 200 to everything, and says in `result` how it went.
-    fn pcloud(&self, call: &str, path: &str) -> Result<Value> {
-        let s = self.session.lock().unwrap().clone();
-        let name = s.kind.name();
-        let query = if path.is_empty() { String::new() } else { format!("?path={}", encode(path)) };
-        let (status, body) = send(&self.agent, s.kind, &format!("{}/{call}{query}", s.api), Some(&s.access_token), Body::None)?;
-        match body["result"].as_i64() {
-            Some(0) => Ok(body),
-            Some(1000 | 2000 | 2094) => Err(CloudError::SignedOut { kind: name }),
-            Some(2002 | 2005 | 2009 | 2055) => Err(CloudError::NotFound { kind: name }),
-            Some(code @ 4000..=5999) => Err(CloudError::Unreachable { kind: name, detail: code.to_string() }),
-            Some(code) => Err(CloudError::Refused { kind: name, code }),
-            None if status == 401 => Err(CloudError::SignedOut { kind: name }),
-            None => Err(CloudError::BadResponse { kind: name }),
         }
     }
 
@@ -395,11 +334,10 @@ impl CloudClient {
     }
 }
 
-/// Both services call these fields the same.
-fn entry(folder: &str, e: &Value, is_folder: bool) -> Option<CloudEntry> {
+fn entry(folder: &str, e: &Value) -> Option<CloudEntry> {
     let name = text(&e["name"])?;
     let path = format!("{folder}/{name}");
-    Some(CloudEntry { name, path, is_folder, size: e["size"].as_i64().unwrap_or(0) })
+    Some(CloudEntry { name, path, is_folder: e[".tag"] == "folder", size: e["size"].as_i64().unwrap_or(0) })
 }
 
 #[cfg(test)]
@@ -467,14 +405,12 @@ mod tests {
     }
 
     #[test]
-    fn sign_in_pages_carry_what_each_service_needs() {
+    fn the_sign_in_page_gets_what_dropbox_needs() {
         // The example from RFC 7636.
         let url = cloud_sign_in_url(CloudKind::Dropbox, "k".into(), "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(), "s".into());
         assert!(url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&"));
         assert!(url.contains("redirect_uri=talewind%3A%2F%2Fdropbox&state=s"));
-        assert!(cloud_sign_in_url(CloudKind::PCloud, "k".into(), "v".into(), "s".into()).contains("response_type=token&client_id=k&redirect_uri=pcloud-oauth%3A%2F%2Fapp.talewind"));
         assert_eq!(cloud_kind_of_redirect("talewind://dropbox?code=1".into()), Some(CloudKind::Dropbox));
-        assert_eq!(cloud_kind_of_redirect("pcloud-oauth://app.talewind/#a=1".into()), Some(CloudKind::PCloud));
         assert_eq!(cloud_kind_of_redirect("talewind://dropboxes".into()), None);
     }
 
@@ -499,10 +435,6 @@ mod tests {
             assert!(matches!(end(CloudKind::Dropbox, url, "st"), CloudError::SignInFailed { .. }));
         }
         assert!(matches!(end(CloudKind::Dropbox, "talewind://dropbox?code=1&state=", ""), CloudError::SignInFailed { .. }));
-        for host in ["evil.example", "evil.example/.pcloud.com", "evil.example%23.pcloud.com"] {
-            let url = format!("pcloud-oauth://app.talewind#access_token=t&state=st&hostname={host}");
-            assert!(matches!(end(CloudKind::PCloud, &url, "st"), CloudError::SignInFailed { .. }));
-        }
     }
 
     #[test]
@@ -542,28 +474,5 @@ mod tests {
         assert!(matches!(c.download_url("/x".into()), Err(CloudError::NotFound { .. })));
         assert!(matches!(c.file("/x".into()), Err(CloudError::Unreachable { .. })));
         assert!(matches!(c.list("".into()), Err(CloudError::SignedOut { .. })));
-    }
-
-    #[test]
-    fn reads_pcloud() {
-        let (base, asked) = serve(vec![
-            (200, json!({ "result": 0, "metadata": { "contents": [{ "name": "A & B", "isfolder": true }, { "name": "c.mp3", "isfolder": false, "size": 5 }] } })),
-            (200, json!({ "result": 0, "metadata": { "name": "c.mp3", "size": 5, "isfolder": false } })),
-            (200, json!({ "result": 0, "hosts": ["c1.pcloud.com"], "path": "/h/c.mp3" })),
-            (200, json!({ "result": 2009 })),
-            (200, json!({ "result": 2094 })),
-            (200, json!({ "result": 5000 })),
-        ]);
-        let (c, _) = client(CloudKind::PCloud, base);
-        let found = c.list("".into()).unwrap();
-        assert_eq!((found[0].path.as_str(), found[0].is_folder, found[1].size), ("/A & B", true, 5));
-        assert_eq!(c.file("/A & B/c.mp3".into()).unwrap().path, "/A & B/c.mp3");
-        assert_eq!(c.download_url("/A & B/c.mp3".into()).unwrap(), "https://c1.pcloud.com/h/c.mp3");
-        assert!(matches!(c.file("/x".into()), Err(CloudError::NotFound { .. })));
-        assert!(matches!(c.file("/x".into()), Err(CloudError::SignedOut { .. })));
-        assert!(matches!(c.file("/x".into()), Err(CloudError::Unreachable { .. })));
-        let asked = asked.join().unwrap();
-        assert!(asked[0].starts_with("GET /listfolder?path=%2F "));
-        assert!(asked[1].starts_with("GET /stat?path=%2FA%20%26%20B%2Fc.mp3 "));
     }
 }

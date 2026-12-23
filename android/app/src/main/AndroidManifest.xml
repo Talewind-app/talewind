@@ -82,7 +82,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
-        <!-- The browser comes back here after a sign-in. The addresses are also in core/src/cloud.rs. -->
+        <!-- The browser comes back here after a sign-in. The address is also in core/src/cloud.rs. -->
         <activity
             android:name=".CloudSignInActivity"
             android:excludeFromRecents="true"
@@ -95,12 +95,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="talewind" android:host="dropbox" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="pcloud-oauth" android:host="app.talewind" />
             </intent-filter>
         </activity>
         <!-- Only Android's folder picker holds this permission; other apps get what the person picks there. -->

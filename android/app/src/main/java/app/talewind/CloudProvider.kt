@@ -43,7 +43,7 @@ data class CloudDoc(val kind: CloudKind, val isFolder: Boolean, val path: String
     }
 }
 
-/** Shows the signed-in Dropbox and pCloud accounts as drives in Android's folder picker, to read from. */
+/** Shows the accounts Talewind signed in to as drives in Android's folder picker, to read from. */
 class CloudProvider : DocumentsProvider() {
     private val app: TalewindApp get() = (context as Context).talewind
 

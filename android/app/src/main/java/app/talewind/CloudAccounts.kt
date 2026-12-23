@@ -26,19 +26,18 @@ import java.security.SecureRandom
 val CloudKind.label: String
     get() = when (this) {
         CloudKind.DROPBOX -> "Dropbox"
-        CloudKind.P_CLOUD -> "pCloud"
     }
 
 /** Talewind's registration with the service; empty if this build has none. */
 private val CloudKind.clientId: String
     get() = when (this) {
         CloudKind.DROPBOX -> BuildConfig.DROPBOX_APP_KEY
-        CloudKind.P_CLOUD -> BuildConfig.PCLOUD_CLIENT_ID
     }
 
 /**
- * Dropbox and pCloud accounts that Talewind signed in to, one of each. [CloudProvider] puts them in
- * Android's folder picker, so from there on they work like any other cloud app.
+ * Accounts that Talewind signed in to itself, one per service, because the service's own app doesn't
+ * share its folders. [CloudProvider] puts them in Android's folder picker, so from there on they work
+ * like any other cloud app.
  */
 class CloudAccounts(private val app: TalewindApp) {
     private val prefs = app.getSharedPreferences("clouds", Context.MODE_PRIVATE)
