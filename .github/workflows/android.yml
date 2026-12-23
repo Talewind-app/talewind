@@ -49,3 +49,8 @@ jobs:
         with:
           name: talewind-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: talewind-supporter-debug-apk
+          path: android/supporter/build/outputs/apk/debug/*.apk

@@ -1,0 +1,7 @@
+<resources>
+    <bool name="light">true</bool>
+    <!-- The system's own day and night theme leaves the status bar's icons white by day. -->
+    <style name="Supporter" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowLightStatusBar">@bool/light</item>
+    </style>
+</resources>

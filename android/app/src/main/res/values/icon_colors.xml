@@ -4,4 +4,8 @@
     <color name="icon_bg_green">#FF34C759</color>
     <color name="icon_bg_blue">#FF007AFF</color>
     <color name="icon_bg_windows">#FF202020</color>
+    <color name="icon_bg_ocean">#FF00798C</color>
+    <color name="icon_bg_sunset">#FFE8590C</color>
+    <color name="icon_bg_berry">#FFB5179E</color>
+    <color name="icon_bg_midnight">#FF1B1F3B</color>
 </resources>

@@ -7,6 +7,11 @@ import uniffi.talewind_core.SortBy
 
 enum class ThemeChoice(val label: String) { System("Same as phone"), Light("Light"), Dark("Dark") }
 
+/** The app's colors. All but the standard ones are an extra of the Supporter app; see Colors.kt. */
+enum class ColorChoice(val label: String, val hue: Float?) {
+    Standard("Standard", null), Ocean("Ocean", 230f), Forest("Forest", 145f), Sunset("Sunset", 45f), Berry("Berry", 350f)
+}
+
 data class Prefs(
     val skipBackSecs: Int = 30,
     val skipForwardSecs: Int = 30,
@@ -31,6 +36,7 @@ data class Prefs(
     val autoDownload: Boolean = true,
     val downloadOnWifiOnly: Boolean = true,
     val theme: ThemeChoice = ThemeChoice.System,
+    val colors: ColorChoice = ColorChoice.Standard,
     val grid: Boolean = false,
     val rootSort: SortBy = SortBy.RECENT,
     val folderSort: SortBy = SortBy.TITLE,
@@ -60,7 +66,7 @@ class Settings(context: Context) {
             .putBoolean("chapterContext", p.chapterContext).putBoolean("remainingTime", p.remainingTime)
             .putBoolean("keepScreenOn", p.keepScreenOn).putBoolean("openPlayer", p.openPlayerOnLaunch)
             .putBoolean("autoDownload", p.autoDownload).putBoolean("wifiOnly", p.downloadOnWifiOnly)
-            .putString("theme", p.theme.name).putBoolean("grid", p.grid)
+            .putString("theme", p.theme.name).putString("colors", p.colors.name).putBoolean("grid", p.grid)
             .putString("rootSort", p.rootSort.name).putString("folderSort", p.folderSort.name)
             .apply()
     }
@@ -86,6 +92,7 @@ class Settings(context: Context) {
             autoDownload = store.getBoolean("autoDownload", d.autoDownload),
             downloadOnWifiOnly = store.getBoolean("wifiOnly", d.downloadOnWifiOnly),
             theme = ThemeChoice.entries.find { it.name == store.getString("theme", null) } ?: d.theme,
+            colors = ColorChoice.entries.find { it.name == store.getString("colors", null) } ?: d.colors,
             grid = store.getBoolean("grid", d.grid),
             rootSort = sort("rootSort", d.rootSort),
             folderSort = sort("folderSort", d.folderSort),
