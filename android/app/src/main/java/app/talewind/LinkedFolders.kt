@@ -7,6 +7,9 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,10 +19,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.talewind_core.AudioFile
-import uniffi.talewind_core.BookFilter
 import uniffi.talewind_core.LinkedFolder
 import uniffi.talewind_core.SeenEntry
-import uniffi.talewind_core.SortBy
 import uniffi.talewind_core.isOneBook
 import uniffi.talewind_core.isOneBookByName
 import uniffi.talewind_core.playOrder
@@ -181,7 +182,8 @@ class LinkedFolders(private val app: TalewindApp) {
 
         suspend fun run() {
             val id = DocumentsContract.getTreeDocumentId(tree)
-            look(Doc(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, link.name, Document.MIME_TYPE_DIR), null)
+            val top = Doc(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, link.name, Document.MIME_TYPE_DIR)
+            look(top, null, children(top))
         }
 
         private fun stopIfRemoved() {
@@ -193,15 +195,14 @@ class LinkedFolders(private val app: TalewindApp) {
         private inner class Place(private val dir: Doc, private val around: Place?) {
             val id: Long by lazy {
                 val parent = around?.id ?: link.folderId?.takeIf { lib.folder(it) != null }
-                val made = seen[dir.uri.toString()] ?: shelfFolder(dir.name, parent) ?: lib.createFolder(dir.name, parent)
+                val made = seen[dir.uri.toString()] ?: lib.folderNamed(dir.name, parent) ?: lib.createFolder(dir.name, parent)
                 lib.markSeen(link.id, listOf(SeenEntry(dir.uri.toString(), made)))
                 made
             }
         }
 
-        private suspend fun look(dir: Doc, around: Place?) {
+        private suspend fun look(dir: Doc, around: Place?, children: List<Doc>) {
             stopIfRemoved()
-            val children = children(dir.id)
             val folders = children.filter { it.mime == Document.MIME_TYPE_DIR }.inPlayOrder()
             val audio = children.filter { Importer.isAudio(it.name, it.mime) }.inPlayOrder()
             val place = Place(dir, around)
@@ -212,7 +213,11 @@ class LinkedFolders(private val app: TalewindApp) {
                 addBooks(dir, audio, image, around, if (folders.isEmpty()) null else place, place)
                 lib.markSeen(link.id, audio.map { SeenEntry(it.uri.toString(), null) })
             }
-            for (f in folders) look(f, place)
+            // Most of the time goes into waiting for answers, so a few folders are asked for together.
+            for (some in folders.chunked(AT_ONCE)) {
+                val inside = coroutineScope { some.map { async { children(it) } }.awaitAll() }
+                some.zip(inside).forEach { (f, docs) -> look(f, place, docs) }
+            }
         }
 
         /** `mixed` is the place for a book whose files share their folder with other folders. */
@@ -268,7 +273,20 @@ class LinkedFolders(private val app: TalewindApp) {
         }
 
         /** Lists a folder. Throws if the provider can't, so that a half-read folder isn't taken for the whole one. */
-        private suspend fun children(docId: String): List<Doc> {
+        private suspend fun children(dir: Doc): List<Doc> {
+            // One lost answer shouldn't end the look through a folder of thousands. Our own drives try again themselves.
+            if (link.cloud && tree.authority != CloudProvider.AUTHORITY) repeat(2) {
+                try {
+                    return list(dir.id)
+                } catch (e: IOException) {
+                    stopIfRemoved()
+                    delay(3_000)
+                }
+            }
+            return list(dir.id)
+        }
+
+        private suspend fun list(docId: String): List<Doc> {
             val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
             val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
             val giveUpAt = SystemClock.elapsedRealtime() + LISTING_TIMEOUT_MS
@@ -299,10 +317,6 @@ class LinkedFolders(private val app: TalewindApp) {
 
     private fun List<Doc>.inPlayOrder() = playOrder(map { it.name }).map { this[it.toInt()] }
 
-    /** The folder already called `name` at this level, so adding the same folder twice doesn't double it. */
-    private fun shelfFolder(name: String, parent: Long?): Long? =
-        lib.shelf(parent, SortBy.TITLE, BookFilter.ALL, "").folders.firstOrNull { it.name == name }?.id
-
     private companion object {
         /** Android's own storage: files there open as they are. Everything else is downloaded first. */
         val ON_PHONE = setOf(
@@ -313,6 +327,7 @@ class LinkedFolders(private val app: TalewindApp) {
         const val CHECK_EVERY_SECS = 15 * 60
         const val CHECK_CLOUD_EVERY_SECS = 24 * 60 * 60
         const val SHOW_EVERY_MS = 5_000
+        const val AT_ONCE = 6
         const val LISTING_TIMEOUT_MS = 60_000
     }
 }

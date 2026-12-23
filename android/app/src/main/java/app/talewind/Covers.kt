@@ -1,12 +1,15 @@
 package app.talewind
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import uniffi.talewind_core.Book
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /** Covers of local books, one file per book. Server books use the server's own. */
@@ -14,8 +17,28 @@ object Covers {
     private fun file(context: Context, bookId: Long) = File(context.filesDir, "covers/$bookId")
 
     fun save(context: Context, bookId: Long, bytes: ByteArray) {
-        file(context, bookId).apply { parentFile?.mkdirs() }.writeBytes(bytes)
+        file(context, bookId).apply { parentFile?.mkdirs() }.writeBytes(smaller(bytes))
     }
+
+    /** Pictures can be several MB each, which adds up over thousands of books. */
+    private fun smaller(bytes: ByteArray): ByteArray = runCatching {
+        if (bytes.size <= BIG_BYTES) return bytes
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, size)
+        val side = maxOf(size.outWidth, size.outHeight)
+        val options = BitmapFactory.Options().apply {
+            // Close to the wanted size, so a huge picture doesn't fill the memory first.
+            inSampleSize = (side / MAX_SIDE).coerceAtLeast(1).takeHighestOneBit()
+            inDensity = maxOf(side / inSampleSize, MAX_SIDE)
+            inTargetDensity = MAX_SIDE
+        }
+        val picture = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return bytes
+        val made = ByteArrayOutputStream().also { picture.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        if (made.size < bytes.size) made else bytes
+    }.getOrDefault(bytes)
+
+    private const val BIG_BYTES = 200_000
+    private const val MAX_SIDE = 1000
 
     fun has(context: Context, bookId: Long) = file(context, bookId).exists()
 

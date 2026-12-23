@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use ureq::http::Request;
 use ureq::Agent;
 
@@ -196,6 +197,11 @@ enum Body<'a> {
     Form(&'a [(&'a str, &'a str)]),
 }
 
+#[cfg(not(test))]
+const BUSY_WAITS: [Duration; 4] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(20)];
+#[cfg(test)]
+const BUSY_WAITS: [Duration; 1] = [Duration::from_millis(1)];
+
 /// One request; returns the status and the JSON it came with, or null.
 fn send(agent: &Agent, kind: CloudKind, url: &str, token: Option<&str>, body: Body) -> Result<(u16, Value)> {
     let unreachable = |e: ureq::Error| CloudError::Unreachable { kind: kind.name(), detail: e.to_string() };
@@ -284,7 +290,18 @@ impl CloudClient {
         Ok(text(&self.dropbox("/2/users/get_current_account", Value::Null)?["email"]).unwrap_or_default())
     }
 
+    /// Asks Dropbox, again after a moment if it's busy, as going through a big folder can make it.
     fn dropbox(&self, call: &str, args: Value) -> Result<Value> {
+        let mut waits = BUSY_WAITS.iter();
+        loop {
+            match (self.ask_dropbox(call, &args), waits.next()) {
+                (Err(CloudError::Unreachable { detail, .. }), Some(wait)) if detail.parse::<u16>().is_ok() => std::thread::sleep(*wait),
+                (answer, _) => return answer,
+            }
+        }
+    }
+
+    fn ask_dropbox(&self, call: &str, args: &Value) -> Result<Value> {
         let name = self.kind().name();
         let mut refreshed = false;
         loop {
@@ -467,11 +484,15 @@ mod tests {
         let (base, _) = serve(vec![
             (409, json!({ "error_summary": "path/not_found/." })),
             (429, Value::Null),
+            (200, json!({ "name": "x", ".tag": "file" })),
+            (429, Value::Null),
+            (503, Value::Null),
             (401, json!({ "error_summary": "expired_access_token/" })),
             (400, json!({ "error": "invalid_grant" })),
         ]);
         let (c, _) = client(CloudKind::Dropbox, base);
         assert!(matches!(c.download_url("/x".into()), Err(CloudError::NotFound { .. })));
+        assert_eq!(c.file("/x".into()).unwrap().name, "x");
         assert!(matches!(c.file("/x".into()), Err(CloudError::Unreachable { .. })));
         assert!(matches!(c.list("".into()), Err(CloudError::SignedOut { .. })));
     }
