@@ -83,7 +83,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     override fun onPlayerError(error: PlaybackException) {
                         // The core's own words (such as an expired sign-in) are nested inside the player's error.
                         val cause = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is ServerException }
-                        message.value = cause?.message ?: "Couldn't play this book (${error.errorCodeName})."
+                        message.value = cause?.message ?: whyNotPlayed(error)
                     }
                 })
                 // The service may still be playing from before this screen existed.
@@ -95,6 +95,16 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             syncWithServers()
             tickLoop()
         }
+    }
+
+    private fun whyNotPlayed(error: PlaybackException) = when (error.errorCode) {
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        -> "Couldn't play this book. The file is damaged, or it's a kind Talewind can't play."
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Couldn't find this book's file. It may have been moved or deleted."
+        else -> "Couldn't play this book (${error.errorCodeName})."
     }
 
     fun refresh() = getApplication<TalewindApp>().libraryChanged()
