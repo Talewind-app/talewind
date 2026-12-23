@@ -40,8 +40,10 @@ class LinkedFolders(private val app: TalewindApp) {
     val folders: StateFlow<List<LinkedFolder>> = _folders
 
     /** Books found so far in a check the person is waiting for. */
-    private val _progress = MutableStateFlow<Int?>(null)
-    val progress: StateFlow<Int?> = _progress
+    private val _progress = MutableStateFlow<Progress?>(null)
+    val progress: StateFlow<Progress?> = _progress
+
+    class Progress(val found: Int, val cloud: Boolean)
 
     /** Why a folder couldn't be checked the last time, by its id. */
     private val _problems = MutableStateFlow<Map<Long, String>>(emptyMap())
@@ -53,6 +55,10 @@ class LinkedFolders(private val app: TalewindApp) {
     @Volatile private var removing: Long? = null
 
     private class Removed : Exception()
+
+    @Volatile private var stopping = false
+
+    private class Stopped : Exception()
 
     /** The message is for the person. */
     private class CloudProblem(message: String) : IOException(message)
@@ -77,11 +83,18 @@ class LinkedFolders(private val app: TalewindApp) {
         }
     }
 
-    /** Looks for new books. Unless it's `asked` for, only in folders that weren't checked just now. */
+    /** Ends the check that's going on. The books it found stay. */
+    fun stop() {
+        stopping = true
+        _progress.value = null
+    }
+
+    /** Looks for new books. Unless it's `asked` for, only in folders that weren't checked just now, or today for the cloud. */
     fun check(asked: Boolean) {
         app.backgroundScope.launch {
-            val before = System.currentTimeMillis() / 1000 - CHECK_EVERY_SECS
-            val due = lib.linkedFolders().filter { asked || (it.checkedAt ?: 0) < before }
+            val now = System.currentTimeMillis() / 1000
+            // Every folder inside a cloud folder is another question over the internet.
+            val due = lib.linkedFolders().filter { asked || (it.checkedAt ?: 0) < now - if (it.cloud) CHECK_CLOUD_EVERY_SECS else CHECK_EVERY_SECS }
             if (due.isNotEmpty()) checkAll(due, asked)
         }
     }
@@ -107,13 +120,23 @@ class LinkedFolders(private val app: TalewindApp) {
     }
 
     private suspend fun checkAll(links: List<LinkedFolder>, asked: Boolean) = oneAtATime.withLock {
-        if (asked) _progress.value = 0
+        stopping = false
         var found = 0
+        var stopped = false
         var problem: String? = null
+        var shownAt = SystemClock.elapsedRealtime()
         for (link in links) {
+            // A first look that was cut short can go on by itself, and is worth showing too.
+            val show = { if ((asked || link.checkedAt == null) && !stopping) _progress.value = Progress(found, link.cloud) }
+            show()
             val scan = Scan(link) {
                 found++
-                if (asked) _progress.value = found
+                show()
+                // A big folder takes minutes, so its books show up along the way.
+                if (SystemClock.elapsedRealtime() - shownAt > SHOW_EVERY_MS) {
+                    shownAt = SystemClock.elapsedRealtime()
+                    app.libraryChanged()
+                }
             }
             try {
                 scan.run()
@@ -121,6 +144,11 @@ class LinkedFolders(private val app: TalewindApp) {
                 _problems.update { it - link.id }
             } catch (e: Removed) {
                 continue
+            } catch (e: Stopped) {
+                // Counts as checked, or it would start again the next time the app opens.
+                lib.setLinkChecked(link.id, System.currentTimeMillis() / 1000)
+                stopped = true
+                break
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -137,7 +165,9 @@ class LinkedFolders(private val app: TalewindApp) {
         _progress.value = null
         _folders.value = lib.linkedFolders()
         if (found > 0 || asked) app.libraryChanged()
-        if (asked) message.value = problem ?: if (found == 0) "No new books found." else if (found == 1) "Added 1 book." else "Added $found books."
+        if (stopped) {
+            message.value = "Stopped. “Check for new books” in the settings finds the rest."
+        } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else if (found == 1) "Added 1 book." else "Added $found books."
     }
 
     /** The player belongs to the main thread. */
@@ -149,19 +179,15 @@ class LinkedFolders(private val app: TalewindApp) {
         private val seen = lib.seenEntries(link.id).associate { it.uri to it.folderId }
         private val known = lib.knownFiles().toHashSet()
 
-        /** Pictures of cloud books, fetched last so the books show up quickly. */
-        private val covers = ArrayList<Pair<Long, Doc>>()
-
         suspend fun run() {
             val id = DocumentsContract.getTreeDocumentId(tree)
             look(Doc(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, link.name, Document.MIME_TYPE_DIR), null)
-            for ((book, image) in covers) {
-                stopIfRemoved()
-                Importer.useImage(app, book, image.uri)
-            }
         }
 
-        private fun stopIfRemoved() { if (removing == link.id) throw Removed() }
+        private fun stopIfRemoved() {
+            if (removing == link.id) throw Removed()
+            if (stopping) throw Stopped()
+        }
 
         /** A library folder for a folder found here, made only once a book needs it. */
         private inner class Place(private val dir: Doc, private val around: Place?) {
@@ -238,7 +264,7 @@ class LinkedFolders(private val app: TalewindApp) {
 
         private fun cover(bookId: Long, image: Doc?) {
             if (image == null) return
-            if (link.cloud) covers += bookId to image else Importer.useImage(app, bookId, image.uri)
+            if (link.cloud) lib.setCloudCover(bookId, image.uri.toString()) else Importer.useImage(app, bookId, image.uri)
         }
 
         /** Lists a folder. Throws if the provider can't, so that a half-read folder isn't taken for the whole one. */
@@ -285,6 +311,8 @@ class LinkedFolders(private val app: TalewindApp) {
             "com.android.providers.media.documents",
         )
         const val CHECK_EVERY_SECS = 15 * 60
+        const val CHECK_CLOUD_EVERY_SECS = 24 * 60 * 60
+        const val SHOW_EVERY_MS = 5_000
         const val LISTING_TIMEOUT_MS = 60_000
     }
 }

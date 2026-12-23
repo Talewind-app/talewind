@@ -47,13 +47,13 @@ fun CloudFolderDialog(onDone: () -> Unit, onPick: (Uri?) -> Unit) {
                 }
                 Text(
                     if (direct) {
-                        "Books are downloaded when you play them.\n\n" +
+                        "Talewind only lists the books. They're downloaded when you play them.\n\n" +
                             "Using pCloud or another cloud? Install its app and sign in, then open the menu in the corner of Android's folder picker. " +
                             "If Android says it can't use a folder, open one inside it.\n\n" +
                             "Not in that menu? The free app Round Sync connects to many more, once “Enable Content Provider Preview” is on in its settings."
                     } else {
                         "With your cloud storage's app installed and signed in, open the menu in the corner of Android's folder picker, choose your cloud storage and then your audiobook folder. " +
-                            "If Android says it can't use a folder, open one inside it. Books are downloaded when you play them.\n\n" +
+                            "If Android says it can't use a folder, open one inside it. Talewind only lists the books. They're downloaded when you play them.\n\n" +
                             "Not in the menu? Some apps, Dropbox among them, don't share their folders. The free app Round Sync connects to " +
                             "Dropbox and many others. Turn on “Enable Content Provider Preview” in its settings, and they're in that menu too."
                     },
@@ -140,8 +140,9 @@ fun LinkedFolderSettings() {
     CloudAccountSettings(tree::launch)
     if (folders.isNotEmpty()) {
         ListItem(
-            modifier = Modifier.clickable(enabled = progress == null) { linked.check(asked = true) },
-            headlineContent = { Text(if (progress == null) "Check for new books" else "Checking…") },
+            modifier = Modifier.clickable { if (progress == null) linked.check(asked = true) else linked.stop() },
+            headlineContent = { Text(if (progress == null) "Check for new books" else "Checking… Tap to stop") },
+            supportingContent = { Text(progress?.let { "${it.found} new so far" } ?: "Folders in the cloud are checked once a day.") },
         )
     }
     asking?.let { f ->
