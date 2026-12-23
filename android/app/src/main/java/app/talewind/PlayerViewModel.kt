@@ -97,13 +97,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun whyNotPlayed(error: PlaybackException) = when (error.errorCode) {
-        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-        PlaybackException.ERROR_CODE_DECODING_FAILED,
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-        -> "Couldn't play this book. The file is damaged, or it's a kind Talewind can't play."
-        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Couldn't find this book's file. It may have been moved or deleted."
+    private fun whyNotPlayed(error: PlaybackException) = when {
+        error.errorCode in listOf(
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        ) -> "Couldn't play this book. The file is damaged, or it's a kind Talewind can't play."
+        // A missing file in a folder the person added comes as an unspecified error.
+        _ui.value.book?.server == null && error.errorCode in listOf(
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+        ) -> "Couldn't open this book's file. It may have been moved or deleted."
         else -> "Couldn't play this book (${error.errorCodeName})."
     }
 
