@@ -154,6 +154,7 @@ class LinkedFolders(private val app: TalewindApp) {
                 throw e
             } catch (e: Exception) {
                 // Providers are other apps: whatever goes wrong in them ends up here.
+                AppLog.w("Couldn't read all of linked folder ${link.id}", e)
                 val why = when (e) {
                     is SecurityException -> "Talewind can no longer open “${link.name}”. Add it again."
                     is CloudProblem -> "Couldn't read all of “${link.name}”. ${e.message}"

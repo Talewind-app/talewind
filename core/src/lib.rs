@@ -6,6 +6,7 @@ pub mod chapters;
 pub mod cloud;
 pub mod library;
 pub mod linked;
+pub mod report;
 pub mod servers;
 pub mod shelves;
 pub mod sleep_timer;

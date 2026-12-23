@@ -175,6 +175,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                         withContext(Dispatchers.IO) { client.syncAll(lib, loaded) }
                         loaded?.let(lib::book)?.takeIf { it.server == client.kind() }?.let { syncLoaded(c, client, it) }
                     } catch (e: ServerException) {
+                        AppLog.w("Couldn't sync with ${client.kind().label}", e)
                         problem = e
                     }
                 }
@@ -230,6 +231,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 message.value = e.message
                 playOnceDownloaded(c, book.id)
             } catch (e: ServerException) {
+                AppLog.w("Couldn't play book ${book.id}", e)
                 message.value = e.message
             } catch (e: NotReady) {
                 message.value = e.message

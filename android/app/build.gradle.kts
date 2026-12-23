@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Tells test builds apart, which all have the same version, in bug reports.
+val commit = runCatching {
+    providers.exec {
+        commandLine("git", "rev-parse", "--short", "HEAD")
+        isIgnoreExitValue = true
+    }.standardOutput.asText.get().trim()
+}.getOrDefault("").ifEmpty { "unknown" }
+
 android {
     namespace = "app.talewind"
     compileSdk = 35
@@ -14,6 +22,8 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "DROPBOX_APP_KEY", "\"${providers.gradleProperty("dropboxAppKey").getOrElse("")}\"")
+        buildConfigField("String", "REPORT_EMAIL", "\"${providers.gradleProperty("reportEmail").getOrElse("")}\"")
+        buildConfigField("String", "COMMIT", "\"$commit\"")
     }
     signingConfigs {
         // Shared throwaway key, so any debug build can update another in place. Never use it for a release.

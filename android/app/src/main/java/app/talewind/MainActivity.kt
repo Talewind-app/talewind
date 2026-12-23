@@ -46,17 +46,19 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         talewind.onScreen = true
+        FreezeWatch.start()
         vm.syncWithServers()
         talewind.linked.check(asked = false)
     }
 
     override fun onStop() {
         talewind.onScreen = false
+        FreezeWatch.stop()
         super.onStop()
     }
 }
 
-private enum class Screen { Library, Server, Settings }
+private enum class Screen { Library, Server, Settings, Report }
 
 @Composable
 fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: ServerViewModel) {
@@ -74,11 +76,13 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         }
     }
     AskForDownloadNotifications()
+    OfferCrashReport { screen = Screen.Report }
     val toLibrary = { screen = Screen.Library }
     when {
+        screen == Screen.Report -> BugReportScreen(onBack = { screen = Screen.Settings })
         showPlayer -> PlayerScreen(vm, snackbar)
         screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
-        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary)
+        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onReport = { screen = Screen.Report })
         else -> LibraryScreen(library, vm, snackbar, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
     }
 }

@@ -2,6 +2,7 @@ package app.talewind
 
 import android.app.Application
 import android.content.Context
+import androidx.work.WorkManager
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -10,10 +11,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import uniffi.talewind_core.BookLibrary
 import uniffi.talewind_core.SleepTimer
+import java.io.IOException
 
 class TalewindApp : Application(), SingletonImageLoader.Factory {
     lateinit var library: BookLibrary
@@ -57,11 +64,36 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        AppLog.start(this)
         library = BookLibrary.open(getDatabasePath("library.db").also { it.parentFile?.mkdirs() }.path)
         servers = ServerAccounts(this)
         settings = Settings(this)
         downloads = Downloads(this)
         linked = LinkedFolders(this)
+        logDownloads()
+    }
+
+    /** Notes how downloads go, and why Android stopped them. */
+    private fun logDownloads() {
+        backgroundScope.launch {
+            var before = downloads.states.value
+            downloads.states.collect { now ->
+                for ((id, state) in now) {
+                    val old = before[id]
+                    // Every tenth of a download is enough.
+                    val same = if (state is DownloadState.Running && old is DownloadState.Running) (state.fraction * 10).toInt() == (old.fraction * 10).toInt() else state == old
+                    if (!same) AppLog.i("Download of book $id: $state")
+                }
+                (before.keys - now.keys).forEach { AppLog.i("Download of book $it: removed") }
+                before = now
+            }
+        }
+        backgroundScope.launch {
+            WorkManager.getInstance(this@TalewindApp).getWorkInfosForUniqueWorkFlow(Downloads.WORK)
+                .map { all -> all.map { "${it.state}, tried ${it.runAttemptCount} times, last stopped for reason ${it.stopReason}" } }
+                .distinctUntilChanged()
+                .collect { if (it.isNotEmpty()) AppLog.i("Downloader: ${it.joinToString()}") }
+        }
     }
 
     /** For everything fetched from a server outside the core and the player: covers and downloads. */
@@ -73,6 +105,11 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
                 servers.headersFor(chain.request().url.toString()).forEach { (name, value) -> request.header(name, value) }
                 chain.proceed(request.build())
             }
+            .eventListener(object : EventListener() {
+                override fun callFailed(call: Call, ioe: IOException) {
+                    if (!call.isCanceled()) AppLog.w("A cover or download broke off", ioe)
+                }
+            })
             .build()
     }
 
