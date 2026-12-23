@@ -23,7 +23,9 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
     val app = LocalContext.current.talewind
     val settings = app.settings
     val p by settings.prefs.collectAsState()
+    val supporter by app.supporter.collectAsState()
     var showIcons by remember { mutableStateOf(false) }
+    var showSupporter by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
     Scaffold(
         topBar = {
@@ -66,10 +68,26 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
 
             Heading("Appearance")
             Choice("Theme", p.theme, ThemeChoice.entries.map { it to it.label }) { v -> settings.update { it.copy(theme = v) } }
+            val colors = ColorChoice.entries.map { it to if (supporter || it == ColorChoice.Standard) it.label else "${it.label} (supporters)" }
+            Choice("Colors", if (supporter) p.colors else ColorChoice.Standard, colors) { v ->
+                if (supporter || v == ColorChoice.Standard) settings.update { it.copy(colors = v) } else showSupporter = true
+            }
             ListItem(modifier = Modifier.clickable { showIcons = true }, headlineContent = { Text("App icon") })
+
+            Heading("Support Talewind")
+            if (supporter) {
+                ListItem(headlineContent = { Text("You're a supporter") }, supportingContent = { Text("Thank you! Speeds above 2×, extra colors and extra app icons are unlocked.") })
+            } else {
+                ListItem(
+                    modifier = Modifier.clickable { showSupporter = true },
+                    headlineContent = { Text("Become a supporter") },
+                    supportingContent = { Text("Pay once to say thanks, and get speeds above 2×, extra colors and extra app icons.") },
+                )
+            }
         }
     }
-    if (showIcons) IconPicker(onDismiss = { showIcons = false })
+    if (showIcons) IconPicker(supporter, onLocked = { showIcons = false; showSupporter = true }, onDismiss = { showIcons = false })
+    if (showSupporter) SupporterDialog(onDismiss = { showSupporter = false })
 }
 
 @Composable

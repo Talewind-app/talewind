@@ -126,7 +126,7 @@ class LinkedFolders(private val app: TalewindApp) {
         }
         _progress.value = null
         _folders.value = lib.linkedFolders()
-        if (found > 0) app.libraryChanged()
+        if (found > 0 || asked) app.libraryChanged()
         if (asked) message.value = problem ?: if (found == 0) "No new books found." else if (found == 1) "Added 1 book." else "Added $found books."
     }
 
@@ -181,6 +181,7 @@ class LinkedFolders(private val app: TalewindApp) {
 
         /** `mixed` is the place for a book whose files share their folder with other folders. */
         private suspend fun addBooks(dir: Doc, audio: List<Doc>, image: Doc?, around: Place?, mixed: Place?, own: Place) {
+            if (link.cloud) lib.moveToCloud(audio.map { it.uri.toString() }.filter { it !in seen && it in known })
             val new = audio.filter { it.uri.toString().let { uri -> uri !in seen && uri !in known } }
             if (new.isEmpty()) return
             val names = audio.map { it.name }

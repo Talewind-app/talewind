@@ -194,7 +194,8 @@ fn search_key(text: &str) -> String {
 
 #[uniffi::export]
 impl BookLibrary {
-    /// What one level of the library shows. With a search, it looks through everything below it.
+    /// What one level of the library shows. With a search or a filter, it shows the books found
+    /// anywhere below it, so a started book turns up under "In progress" whatever folder it's in.
     pub fn shelf(&self, folder: Option<i64>, sort: SortBy, filter: BookFilter, query: String) -> Result<Shelf, LibraryError> {
         let (mut folders, mut books) = {
             let c = self.conn();
@@ -202,8 +203,8 @@ impl BookLibrary {
         };
         fill_totals(&mut folders, &books);
         let query = search_key(query.trim());
-        if query.is_empty() {
-            folders.retain(|f| f.parent_id == folder && filter == BookFilter::All);
+        if query.is_empty() && filter == BookFilter::All {
+            folders.retain(|f| f.parent_id == folder);
             books.retain(|b| b.folder_id == folder);
         } else {
             let parents: HashMap<i64, Option<i64>> = folders.iter().map(|f| (f.id, f.parent_id)).collect();
@@ -480,6 +481,9 @@ mod tests {
         assert_eq!(titles(&l.shelf(None, SortBy::Title, BookFilter::All, "book".into()).unwrap()), ["Book 2", "Book 10"]);
         assert_eq!(titles(&l.shelf(Some(inner), SortBy::Title, BookFilter::All, "book".into()).unwrap()), ["Book 10"]);
         assert_eq!(titles(&l.shelf(None, SortBy::Title, BookFilter::Finished, "book".into()).unwrap()), ["Book 10"]);
+        // Found from the top, inside its folders, and without the folders themselves.
+        let finished = l.shelf(None, SortBy::Title, BookFilter::Finished, "".into()).unwrap();
+        assert_eq!((titles(&finished), finished.folders.len()), (vec!["Book 10"], 0));
         l.move_items(&[], &[outer], Some(inner)).unwrap();
         assert_eq!(l.folder(outer).unwrap().unwrap().parent_id, None);
         assert_eq!(l.folder_paths().unwrap()[1].name, "Series / Part 1");
