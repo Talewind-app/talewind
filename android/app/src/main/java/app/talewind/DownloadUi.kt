@@ -39,14 +39,14 @@ private fun describe(state: DownloadState): String {
     }
 }
 
-/** For a library row. Null when the book only streams or isn't from a server. */
+/** For a library row. Null when the book only streams or is a file on the phone. */
 @Composable
-fun downloadText(book: Book): String? = stateOf(book.id)?.let { describe(it) }
+fun downloadText(book: Book): String? = stateOf(book.id)?.let { describe(it) } ?: "in the cloud".takeIf { book.cloud }
 
 /** On the player: keeps the book on the phone, or shows how far that is. */
 @Composable
 fun DownloadStatus(book: Book) {
-    if (book.server == null) return
+    if (!book.downloadable) return
     val downloads = LocalContext.current.talewind.downloads
     val state = stateOf(book.id)
     var ask by remember { mutableStateOf(false) }
@@ -62,7 +62,7 @@ fun DownloadStatus(book: Book) {
         AlertDialog(
             onDismissRequest = { ask = false },
             title = { Text(if (done) "Remove the download?" else "Stop the download?") },
-            text = { Text("The book stays in your library with your place, and streams from the server.") },
+            text = { Text("The book stays in your library with your place, and ${if (book.cloud) "downloads again when you play it" else "streams from the server"}.") },
             confirmButton = { TextButton(onClick = { ask = false; downloads.remove(book.id) }) { Text(if (done) "Remove" else "Stop") } },
             dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancel") } },
         )

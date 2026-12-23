@@ -5,6 +5,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.content.res.AssetFileDescriptor
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import android.provider.DocumentsContract.Document
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
@@ -46,7 +51,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 try {
                     // Android can refuse this when the app isn't open. The download goes on, in shorter turns.
                     runCatching { setForeground(info(book.title, 0f)) }
-                    download(book)
+                    if (book.cloud) downloadFromCloud(book) else download(book)
                     if (downloads.isWanted(id)) downloads.finish(id)
                 } catch (e: CancellationException) {
                     if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
@@ -59,6 +64,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 } catch (e: ServerException) {
                     downloads.fail(id, e.message.orEmpty())
                 } catch (e: IOException) {
+                    if (book.cloud && runAttemptCount >= CLOUD_RETRIES) {
+                        downloads.fail(id, "Couldn't get this book from your cloud storage. Check that its app is still signed in and that the files are still there.")
+                        continue
+                    }
                     // The core's own words, such as an expired sign-in, come wrapped.
                     val cause = e.cause as? ServerException
                     if (cause != null && cause !is ServerException.Unreachable) {
@@ -90,6 +99,84 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val file = File(downloads.dir(book.id), "$i")
             if (!file.exists()) fetch(t.url, file) { part -> progress(book, ((before + part * lengths[i]) / lengths.sum()).toFloat()) }
             before += lengths[i]
+        }
+    }
+
+    /** Copies the files out of the app that shares them, then reads what they say about the book. */
+    private suspend fun downloadFromCloud(book: Book) {
+        val files = app.library.files(book.id)
+        downloads.set(book.id, DownloadState.Running(0f))
+        val sizes = files.map { inProvider { sizeOf(Uri.parse(it.uri)) } }
+        // Files whose size the app doesn't know count alike.
+        val weights = if (sizes.all { it != null }) sizes.map { it!!.toDouble() } else sizes.map { 1.0 }
+        val local = files.indices.map { File(downloads.dir(book.id), "$it") }
+        val toCome = sizes.indices.filter { !local[it].exists() }.sumOf { sizes[it] ?: 0 }
+        if (toCome > downloads.dir(book.id).usableSpace - ROOM_LEFT) throw GiveUp("There isn't enough space on your phone.")
+        var before = 0.0
+        files.forEachIndexed { i, f ->
+            if (!local[i].exists()) copy(Uri.parse(f.uri), sizes[i], local[i]) { part -> progress(book, ((before + part * weights[i]) / weights.sum()).toFloat()) }
+            before += weights[i]
+        }
+        if (downloads.isWanted(book.id)) downloads.saveTracks(book.id, Importer.readDownloaded(app, book, local))
+    }
+
+    /** Providers are other apps, and fail in ways of their own. */
+    private inline fun <T> inProvider(action: () -> T): T = try {
+        action()
+    } catch (e: SecurityException) {
+        throw GiveUp("Talewind can no longer open the folder this book is in. Add the folder again.")
+    } catch (e: OperationCanceledException) {
+        throw IOException(e)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: RuntimeException) {
+        throw IOException(e)
+    }
+
+    private fun sizeOf(uri: Uri): Long? {
+        val cursor = app.contentResolver.query(uri, arrayOf(Document.COLUMN_SIZE), null, null, null) ?: throw IOException("No answer")
+        return cursor.use {
+            if (!it.moveToFirst()) throw IOException("The file is gone")
+            if (it.isNull(0)) null else it.getLong(0).takeIf { size -> size > 0 }
+        }
+    }
+
+    /** Starts over after a break: these files can't be asked for from the middle. */
+    private suspend fun copy(uri: Uri, size: Long?, file: File, onProgress: (Double) -> Unit) = coroutineScope {
+        val part = File(file.path + ".part")
+        val signal = CancellationSignal()
+        var input: AssetFileDescriptor? = null
+        // Opening and reading block, so stopping the download has to pull the file out from under them.
+        val stop = launch { try { awaitCancellation() } finally { signal.cancel(); runCatching { input?.close() } } }
+        try {
+            inProvider {
+                val source = app.contentResolver.openAssetFileDescriptor(uri, "r", signal) ?: throw IOException("No answer")
+                input = source
+                var written = 0L
+                source.createInputStream().use { from ->
+                    FileOutputStream(part).use { out ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = from.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            written += n
+                            if (size != null) onProgress((written.toDouble() / size).coerceAtMost(1.0))
+                        }
+                        out.fd.sync()
+                    }
+                    // An app that breaks off halfway looks just like the end of the file.
+                    source.parcelFileDescriptor.checkError()
+                }
+                if (written == 0L || (size != null && written < size)) throw IOException("Cut off")
+            }
+            if (!part.renameTo(file)) throw IOException("Couldn't keep the file")
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            stop.cancel()
         }
     }
 
@@ -188,6 +275,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val oneAtATime = Mutex()
         const val CHANNEL = "downloads"
         const val NOTIFICATION = 4001
+        const val CLOUD_RETRIES = 3
         const val ROOM_LEFT = 200L * 1024 * 1024
     }
 }

@@ -86,7 +86,9 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
     fun clearSelection() = _ui.update { it.copy(books = emptySet(), folders = emptySet()) }
 
     fun importFiles(uris: List<Uri>) = import { folder, progress -> Importer.importFiles(app, uris, folder, progress) }
-    fun importFolder(tree: Uri) = import { folder, progress -> Importer.importFolder(app, tree, folder, progress) }
+
+    /** Adds a folder to the one on screen, and keeps checking it for new books. */
+    fun linkFolder(tree: Uri) = app.talewind.linked.add(tree, _ui.value.folder?.id)
 
     private fun import(work: (Long?, (Int) -> Unit) -> Int) {
         if (_ui.value.importing != null) return
@@ -119,7 +121,7 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun download() {
-        _ui.value.selectedBooks.filter { it.server != null }.forEach { app.talewind.downloads.request(it.id) }
+        _ui.value.selectedBooks.filter { it.downloadable }.forEach { app.talewind.downloads.request(it.id) }
         clearSelection()
     }
 
@@ -194,5 +196,8 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
         changed()
     }
 }
+
+/** It plays from the phone only after a download. */
+val Book.downloadable get() = server != null || cloud
 
 val Book.isVolume get() = uri.startsWith("volume:")

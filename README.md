@@ -8,8 +8,11 @@ Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer
 - `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
 - `android/`: Kotlin + Jetpack Compose app, Media3 ExoPlayer for playback.
 
+## Cloud storage
+Library menu + > *Add a cloud folder* opens Android's own folder picker, so any app that shares its folders there works, without Talewind signing in to anything. Dropbox's own app doesn't share folders, and iCloud has no Android app. [Round Sync](https://roundsync.com) (free) connects to Dropbox, pCloud and others and does share them. Cloud books download when played.
+
 ## Roadmap
-1. Local player: import (files, folders, multi-file books), folders, chapters, bookmarks, sleep timer, speed, autoplay. In.
+1. Local player: import (files, linked folders that pick up new books, cloud folders, multi-file books), folders, chapters, bookmarks, sleep timer, speed, autoplay. In.
 2. Servers: Audiobookshelf, Jellyfin and Plex (browse, stream, two-way progress, Cloudflare Access), background downloads) are in.
 3. Manual ordering, shake to resume, listening stats, widgets, Android Auto, Wear OS.
 4. Optional cloud sync and in-app purchase (own backend).

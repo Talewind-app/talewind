@@ -65,8 +65,10 @@ fun LibraryScreen(
     val playing by player.ui.collectAsState()
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     var ask by remember { mutableStateOf<Ask?>(null) }
+    var askCloud by remember { mutableStateOf(false) }
+    val checking by LocalContext.current.talewind.linked.progress.collectAsState()
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) library.importFiles(it) }
-    val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(library::importFolder) }
+    val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(library::linkFolder) }
     BackHandler(enabled = ui.selecting || ui.query != null || ui.folder != null, onBack = library::back)
 
     Scaffold(
@@ -97,6 +99,7 @@ fun LibraryScreen(
                     DropdownMenu(open, onDismissRequest = { open = false }) {
                         MenuItem("Add files", Icons.Default.AudioFile) { open = false; files.launch(Importer.PICKABLE) }
                         MenuItem("Add a folder", Icons.Default.DriveFolderUpload) { open = false; tree.launch(null) }
+                        MenuItem("Add a cloud folder", Icons.Default.CloudDownload) { open = false; askCloud = true }
                         MenuItem("New library folder", Icons.Default.CreateNewFolder) { open = false; ask = Ask.NewFolder }
                     }
                 }
@@ -106,9 +109,9 @@ fun LibraryScreen(
         bottomBar = { if (playing.book != null) PlayerBar(player, playing) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            ui.importing?.let {
+            (ui.importing ?: checking)?.let {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("Importing… $it", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+                Text("Adding books… $it", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 filterNames.forEach { (f, name) -> FilterChip(selected = ui.filter == f, onClick = { library.filter(f) }, label = { Text(name) }) }
@@ -144,6 +147,7 @@ fun LibraryScreen(
             }
         }
     }
+    if (askCloud) CloudFolderDialog(onDone = { askCloud = false }, onPick = { tree.launch(null) })
     ask?.let { Question(it, ui, library, onDone = { ask = null }) }
 }
 
@@ -213,7 +217,7 @@ private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) 
                     if (ui.folders.isEmpty()) {
                         if (ui.selectedBooks.any { !it.finished }) MenuItem("Mark as finished", Icons.Default.Done, onClick = then { library.setFinished(true) })
                         if (ui.selectedBooks.any { it.finished }) MenuItem("Mark as unfinished", Icons.Default.RemoveDone, onClick = then { library.setFinished(false) })
-                        if (ui.selectedBooks.any { it.server != null }) {
+                        if (ui.selectedBooks.any { it.downloadable }) {
                             MenuItem("Download", Icons.Default.Download, onClick = then { library.download() })
                             MenuItem("Remove download", Icons.Default.DeleteSweep, onClick = then { library.removeDownloads() })
                         }
@@ -221,10 +225,10 @@ private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) 
                     }
                     if (count == 1) MenuItem("Edit details", Icons.Default.Edit, onClick = then { onAsk(Ask.Rename) })
                     MenuItem("Put in a new folder", Icons.Default.CreateNewFolder, onClick = then { onAsk(Ask.FolderForSelection) })
-                    if (ui.books.size > 1 && ui.folders.isEmpty() && ui.selectedBooks.all { it.remoteItem == null }) {
+                    if (ui.books.size > 1 && ui.folders.isEmpty() && ui.selectedBooks.none { it.downloadable }) {
                         MenuItem("Combine into one book", Icons.Default.MergeType, onClick = then { onAsk(Ask.Combine) })
                     }
-                    if (book?.isVolume == true) MenuItem("Split into a folder", Icons.Default.CallSplit, onClick = then { library.splitVolume(book) })
+                    if (book?.isVolume == true && !book.cloud) MenuItem("Split into a folder", Icons.Default.CallSplit, onClick = then { library.splitVolume(book) })
                     MenuItem("Select all", Icons.Default.SelectAll, onClick = then { library.selectAll() })
                 }
             }
@@ -272,7 +276,7 @@ private fun Question(ask: Ask, ui: LibraryUi, library: LibraryViewModel, onDone:
             AlertDialog(
                 onDismissRequest = onDone,
                 title = { Text(what) },
-                text = { Text("Your place and bookmarks go too. The audio files stay on your phone.") },
+                text = { Text("Your place and bookmarks go too. The audio files stay where they are.") },
                 confirmButton = {
                     Row {
                         if (filled) TextButton(onClick = { library.deleteSelection(withContents = false); onDone() }) { Text("Folder only") }

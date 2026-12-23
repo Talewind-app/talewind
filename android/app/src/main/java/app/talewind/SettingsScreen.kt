@@ -47,8 +47,11 @@ fun SettingsScreen(player: PlayerViewModel, onBack: () -> Unit) {
             if (p.autoplay) Toggle("Include finished books", p.autoplayFinished) { v -> settings.update { it.copy(autoplayFinished = v) } }
             Toggle("Restart the sleep timer", p.autoSleep, "Starts your last sleep timer again whenever you press play.") { v -> settings.update { it.copy(autoSleep = v) } }
 
-            Heading("Server books")
-            Toggle("Download books you play", p.autoDownload, "Keeps the whole book on your phone, so it plays without a connection.") { v -> settings.update { it.copy(autoDownload = v) } }
+            Heading("Library folders")
+            LinkedFolderSettings()
+
+            Heading("Downloads")
+            Toggle("Download server books you play", p.autoDownload, "Keeps the whole book on your phone, so it plays without a connection.") { v -> settings.update { it.copy(autoDownload = v) } }
             Toggle("Download on Wi-Fi only", p.downloadOnWifiOnly) { v ->
                 settings.update { it.copy(downloadOnWifiOnly = v) }
                 app.downloads.start()
