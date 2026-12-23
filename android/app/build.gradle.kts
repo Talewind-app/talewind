@@ -22,7 +22,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         buildConfigField("String", "DROPBOX_APP_KEY", "\"${providers.gradleProperty("dropboxAppKey").getOrElse("")}\"")
-        buildConfigField("String", "REPORT_EMAIL", "\"${providers.gradleProperty("reportEmail").getOrElse("")}\"")
+        buildConfigField("String", "REPORT_REPO", "\"${providers.gradleProperty("reportRepo").getOrElse("")}\"")
         buildConfigField("String", "COMMIT", "\"$commit\"")
     }
     signingConfigs {

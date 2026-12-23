@@ -34,6 +34,8 @@ fun BugReportScreen(onBack: () -> Unit) {
         value = null
         value = BugReport(context.talewind).collect(withLog)
     }
+    val public = BugReport.REPO.isNotEmpty()
+    var explain by remember { mutableStateOf(false) }
     BackHandler(onBack = onBack)
     Scaffold(
         topBar = {
@@ -58,12 +60,15 @@ fun BugReportScreen(onBack: () -> Unit) {
                 Text(
                     "The report also says which phone and version you have, how your downloads and syncing are doing, and why the app last closed. " +
                         "Talewind takes out sign-ins, server addresses, e-mail addresses, and the names of your books. " +
-                        "Look it over before you send it, in case something slipped through.",
+                        "Look it over before you send it, in case something slipped through." +
+                        if (public) "\n\nReports go to GitHub, where anyone can read them. You need a free GitHub account." else "",
                     Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = { report?.let { BugReport.send(context, words.trim(), it) } }, enabled = report != null) { Text("Send") }
+                    Button(onClick = { if (public) explain = true else report?.let { BugReport.share(context, words.trim(), it) } }, enabled = report != null) {
+                        Text(if (public) "Continue" else "Send")
+                    }
                     TextButton(onClick = { showAll = !showAll }) { Text(if (showAll) "Hide the report" else "See the report") }
                     if (report == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 }
@@ -75,6 +80,15 @@ fun BugReportScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+    if (explain) {
+        AlertDialog(
+            onDismissRequest = { explain = false },
+            title = { Text("Finish on GitHub") },
+            text = { Text("Talewind copies the report and opens GitHub with your words filled in. Paste the report below them, then submit. It will be public.") },
+            confirmButton = { TextButton(onClick = { explain = false; report?.let { BugReport.openIssue(context, words.trim(), it) } }) { Text("Copy and open GitHub") } },
+            dismissButton = { TextButton(onClick = { explain = false }) { Text("Cancel") } },
+        )
     }
 }
 
