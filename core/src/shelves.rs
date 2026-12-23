@@ -6,6 +6,7 @@ use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS};
 use crate::Chapter;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::HashMap;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS folders (
@@ -186,6 +187,11 @@ fn insert_volume(tx: &Transaction, title: &str, author: Option<&str>, files: &[A
     Ok((id, added))
 }
 
+/// Text as searches compare it: "Gamma" finds "Gämma", and the other way around.
+fn search_key(text: &str) -> String {
+    text.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+}
+
 #[uniffi::export]
 impl BookLibrary {
     /// What one level of the library shows. With a search, it looks through everything below it.
@@ -195,14 +201,14 @@ impl BookLibrary {
             (all_folders(&c)?, all_books(&c)?)
         };
         fill_totals(&mut folders, &books);
-        let query = query.trim().to_lowercase();
+        let query = search_key(query.trim());
         if query.is_empty() {
             folders.retain(|f| f.parent_id == folder && filter == BookFilter::All);
             books.retain(|b| b.folder_id == folder);
         } else {
             let parents: HashMap<i64, Option<i64>> = folders.iter().map(|f| (f.id, f.parent_id)).collect();
             let below = |parent: Option<i64>| folder.is_none_or(|f| ancestry(&parents, parent).contains(&f));
-            let found = |text: &str| text.to_lowercase().contains(&query);
+            let found = |text: &str| search_key(text).contains(&query);
             folders.retain(|f| filter == BookFilter::All && below(f.parent_id) && found(&f.name));
             books.retain(|b| below(b.folder_id) && (found(&b.title) || b.author.as_deref().is_some_and(found)));
         }
@@ -483,6 +489,19 @@ mod tests {
         assert_eq!(l.folder(inner).unwrap().unwrap().parent_id, None);
         assert_eq!(l.delete_folder(inner, true).unwrap(), [a]);
         assert_eq!(l.books().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn search_ignores_accents_and_case() {
+        let l = lib();
+        // The second title spells its accent as a separate character, as some files do.
+        add(&l, "Gämma Störy", 1.0);
+        add(&l, "Cafe\u{301} Noir", 1.0);
+        let find = |q: &str| l.shelf(None, SortBy::Title, BookFilter::All, q.into()).unwrap().books.len();
+        for q in ["gamma story", "GÄMMA", "gämma", "café", "CAFE"] {
+            assert_eq!(find(q), 1, "{q}");
+        }
+        assert_eq!(find("delta"), 0);
     }
 
     #[test]
