@@ -49,10 +49,11 @@ fun CloudFolderDialog(onDone: () -> Unit, onPick: (Uri?) -> Unit) {
                     if (direct) {
                         "Books are downloaded when you play them.\n\n" +
                             "Using pCloud or another cloud? Install its app and sign in, then open the menu in the corner of Android's folder picker. " +
+                            "If Android says it can't use a folder, open one inside it.\n\n" +
                             "Not in that menu? The free app Round Sync connects to many more, once “Enable Content Provider Preview” is on in its settings."
                     } else {
                         "With your cloud storage's app installed and signed in, open the menu in the corner of Android's folder picker, choose your cloud storage and then your audiobook folder. " +
-                            "Books are downloaded when you play them.\n\n" +
+                            "If Android says it can't use a folder, open one inside it. Books are downloaded when you play them.\n\n" +
                             "Not in the menu? Some apps, Dropbox among them, don't share their folders. The free app Round Sync connects to " +
                             "Dropbox and many others. Turn on “Enable Content Provider Preview” in its settings, and they're in that menu too."
                     },
