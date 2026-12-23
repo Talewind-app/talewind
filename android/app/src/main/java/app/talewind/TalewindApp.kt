@@ -27,6 +27,9 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         private set
     lateinit var linked: LinkedFolders
         private set
+
+    /** Android can ask for cloud folders before [onCreate] has run. */
+    val clouds by lazy { CloudAccounts(this) }
     val loader by lazy { BookLoader(this) }
 
     /** Whether the extras are unlocked. */

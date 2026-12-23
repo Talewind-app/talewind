@@ -36,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.delay
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.BookFilter
 import uniffi.talewind_core.Folder
@@ -66,9 +67,11 @@ fun LibraryScreen(
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     var ask by remember { mutableStateOf<Ask?>(null) }
     var askCloud by remember { mutableStateOf(false) }
-    val checking by LocalContext.current.talewind.linked.progress.collectAsState()
+    val linked = LocalContext.current.talewind.linked
+    val checking by linked.progress.collectAsState()
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) library.importFiles(it) }
     val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(library::linkFolder) }
+    PickAfterSignIn(tree::launch)
     BackHandler(enabled = ui.selecting || ui.query != null || ui.folder != null, onBack = library::back)
 
     Scaffold(
@@ -109,9 +112,17 @@ fun LibraryScreen(
         bottomBar = { if (playing.book != null) PlayerBar(player, playing) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            (ui.importing ?: checking)?.let {
+            val adding = ui.importing ?: checking?.found
+            if (adding != null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text("Adding books… $it", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (ui.importing == null && checking?.cloud == true) "Listing books… $adding. They're only downloaded when you play them." else "Adding books… $adding",
+                        Modifier.weight(1f).padding(vertical = 4.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (ui.importing == null) TextButton(onClick = linked::stop) { Text("Stop") }
+                }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 filterNames.forEach { (f, name) -> FilterChip(selected = ui.filter == f, onClick = { library.filter(f) }, label = { Text(name) }) }
@@ -154,7 +165,7 @@ fun LibraryScreen(
             }
         }
     }
-    if (askCloud) CloudFolderDialog(onDone = { askCloud = false }, onPick = { tree.launch(null) })
+    if (askCloud) CloudFolderDialog(onDone = { askCloud = false }, onPick = tree::launch)
     ask?.let { Question(it, ui, library, onDone = { ask = null }) }
 }
 
@@ -398,10 +409,16 @@ private fun LibraryItem(
 @Composable
 fun Cover(book: Book, modifier: Modifier) {
     val context = LocalContext.current
+    var fetched by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(book.id) {
+        // Not for books that only scroll by.
+        delay(300)
+        if (Covers.fetch(context, book)) fetched = true
+    }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.Headphones, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         AsyncImage(
-            model = remember(book) { Covers.of(context, book) },
+            model = remember(book, fetched) { Covers.of(context, book) },
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),

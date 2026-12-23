@@ -7,6 +7,9 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,10 +19,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.talewind_core.AudioFile
-import uniffi.talewind_core.BookFilter
 import uniffi.talewind_core.LinkedFolder
 import uniffi.talewind_core.SeenEntry
-import uniffi.talewind_core.SortBy
 import uniffi.talewind_core.isOneBook
 import uniffi.talewind_core.isOneBookByName
 import uniffi.talewind_core.playOrder
@@ -40,8 +41,10 @@ class LinkedFolders(private val app: TalewindApp) {
     val folders: StateFlow<List<LinkedFolder>> = _folders
 
     /** Books found so far in a check the person is waiting for. */
-    private val _progress = MutableStateFlow<Int?>(null)
-    val progress: StateFlow<Int?> = _progress
+    private val _progress = MutableStateFlow<Progress?>(null)
+    val progress: StateFlow<Progress?> = _progress
+
+    class Progress(val found: Int, val cloud: Boolean)
 
     /** Why a folder couldn't be checked the last time, by its id. */
     private val _problems = MutableStateFlow<Map<Long, String>>(emptyMap())
@@ -54,11 +57,21 @@ class LinkedFolders(private val app: TalewindApp) {
 
     private class Removed : Exception()
 
+    @Volatile private var stopping = false
+
+    private class Stopped : Exception()
+
+    /** The message is for the person. */
+    private class CloudProblem(message: String) : IOException(message)
+
     /** Links a folder the person picked and adds its books, to the library folder `into` or the top level. */
     fun add(tree: Uri, into: Long?) {
         app.backgroundScope.launch {
             val link = try {
-                app.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                // Talewind's own provider needs no permission, and Android has none to keep for it.
+                if (tree.authority != CloudProvider.AUTHORITY) {
+                    app.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
                 val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                 val name = runCatching { Importer.displayName(app, root) }.getOrNull() ?: "Audiobooks"
                 lib.linkFolder(tree.toString(), name, tree.authority !in ON_PHONE, into)
@@ -71,11 +84,18 @@ class LinkedFolders(private val app: TalewindApp) {
         }
     }
 
-    /** Looks for new books. Unless it's `asked` for, only in folders that weren't checked just now. */
+    /** Ends the check that's going on. The books it found stay. */
+    fun stop() {
+        stopping = true
+        _progress.value = null
+    }
+
+    /** Looks for new books. Unless it's `asked` for, only in folders that weren't checked just now, or today for the cloud. */
     fun check(asked: Boolean) {
         app.backgroundScope.launch {
-            val before = System.currentTimeMillis() / 1000 - CHECK_EVERY_SECS
-            val due = lib.linkedFolders().filter { asked || (it.checkedAt ?: 0) < before }
+            val now = System.currentTimeMillis() / 1000
+            // Every folder inside a cloud folder is another question over the internet.
+            val due = lib.linkedFolders().filter { asked || (it.checkedAt ?: 0) < now - if (it.cloud) CHECK_CLOUD_EVERY_SECS else CHECK_EVERY_SECS }
             if (due.isNotEmpty()) checkAll(due, asked)
         }
     }
@@ -101,13 +121,23 @@ class LinkedFolders(private val app: TalewindApp) {
     }
 
     private suspend fun checkAll(links: List<LinkedFolder>, asked: Boolean) = oneAtATime.withLock {
-        if (asked) _progress.value = 0
+        stopping = false
         var found = 0
+        var stopped = false
         var problem: String? = null
+        var shownAt = SystemClock.elapsedRealtime()
         for (link in links) {
+            // A first look that was cut short can go on by itself, and is worth showing too.
+            val show = { if ((asked || link.checkedAt == null) && !stopping) _progress.value = Progress(found, link.cloud) }
+            show()
             val scan = Scan(link) {
                 found++
-                if (asked) _progress.value = found
+                show()
+                // A big folder takes minutes, so its books show up along the way.
+                if (SystemClock.elapsedRealtime() - shownAt > SHOW_EVERY_MS) {
+                    shownAt = SystemClock.elapsedRealtime()
+                    app.libraryChanged()
+                }
             }
             try {
                 scan.run()
@@ -115,11 +145,20 @@ class LinkedFolders(private val app: TalewindApp) {
                 _problems.update { it - link.id }
             } catch (e: Removed) {
                 continue
+            } catch (e: Stopped) {
+                // Counts as checked, or it would start again the next time the app opens.
+                lib.setLinkChecked(link.id, System.currentTimeMillis() / 1000)
+                stopped = true
+                break
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // Providers are other apps: whatever goes wrong in them ends up here.
-                val why = if (e is SecurityException) "Talewind can no longer open “${link.name}”. Add it again." else "Couldn't read all of “${link.name}”."
+                val why = when (e) {
+                    is SecurityException -> "Talewind can no longer open “${link.name}”. Add it again."
+                    is CloudProblem -> "Couldn't read all of “${link.name}”. ${e.message}"
+                    else -> "Couldn't read all of “${link.name}”."
+                }
                 _problems.update { it + (link.id to why) }
                 problem = why
             }
@@ -127,7 +166,9 @@ class LinkedFolders(private val app: TalewindApp) {
         _progress.value = null
         _folders.value = lib.linkedFolders()
         if (found > 0 || asked) app.libraryChanged()
-        if (asked) message.value = problem ?: if (found == 0) "No new books found." else if (found == 1) "Added 1 book." else "Added $found books."
+        if (stopped) {
+            message.value = "Stopped. “Check for new books” in the settings finds the rest."
+        } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else if (found == 1) "Added 1 book." else "Added $found books."
     }
 
     /** The player belongs to the main thread. */
@@ -139,33 +180,29 @@ class LinkedFolders(private val app: TalewindApp) {
         private val seen = lib.seenEntries(link.id).associate { it.uri to it.folderId }
         private val known = lib.knownFiles().toHashSet()
 
-        /** Pictures of cloud books, fetched last so the books show up quickly. */
-        private val covers = ArrayList<Pair<Long, Doc>>()
-
         suspend fun run() {
             val id = DocumentsContract.getTreeDocumentId(tree)
-            look(Doc(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, link.name, Document.MIME_TYPE_DIR), null)
-            for ((book, image) in covers) {
-                stopIfRemoved()
-                Importer.useImage(app, book, image.uri)
-            }
+            val top = Doc(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, link.name, Document.MIME_TYPE_DIR)
+            look(top, null, children(top))
         }
 
-        private fun stopIfRemoved() { if (removing == link.id) throw Removed() }
+        private fun stopIfRemoved() {
+            if (removing == link.id) throw Removed()
+            if (stopping) throw Stopped()
+        }
 
         /** A library folder for a folder found here, made only once a book needs it. */
         private inner class Place(private val dir: Doc, private val around: Place?) {
             val id: Long by lazy {
                 val parent = around?.id ?: link.folderId?.takeIf { lib.folder(it) != null }
-                val made = seen[dir.uri.toString()] ?: shelfFolder(dir.name, parent) ?: lib.createFolder(dir.name, parent)
+                val made = seen[dir.uri.toString()] ?: lib.folderNamed(dir.name, parent) ?: lib.createFolder(dir.name, parent)
                 lib.markSeen(link.id, listOf(SeenEntry(dir.uri.toString(), made)))
                 made
             }
         }
 
-        private suspend fun look(dir: Doc, around: Place?) {
+        private suspend fun look(dir: Doc, around: Place?, children: List<Doc>) {
             stopIfRemoved()
-            val children = children(dir.id)
             val folders = children.filter { it.mime == Document.MIME_TYPE_DIR }.inPlayOrder()
             val audio = children.filter { Importer.isAudio(it.name, it.mime) }.inPlayOrder()
             val place = Place(dir, around)
@@ -176,7 +213,11 @@ class LinkedFolders(private val app: TalewindApp) {
                 addBooks(dir, audio, image, around, if (folders.isEmpty()) null else place, place)
                 lib.markSeen(link.id, audio.map { SeenEntry(it.uri.toString(), null) })
             }
-            for (f in folders) look(f, place)
+            // Most of the time goes into waiting for answers, so a few folders are asked for together.
+            for (some in folders.chunked(AT_ONCE)) {
+                val inside = coroutineScope { some.map { async { children(it) } }.awaitAll() }
+                some.zip(inside).forEach { (f, docs) -> look(f, place, docs) }
+            }
         }
 
         /** `mixed` is the place for a book whose files share their folder with other folders. */
@@ -228,11 +269,24 @@ class LinkedFolders(private val app: TalewindApp) {
 
         private fun cover(bookId: Long, image: Doc?) {
             if (image == null) return
-            if (link.cloud) covers += bookId to image else Importer.useImage(app, bookId, image.uri)
+            if (link.cloud) lib.setCloudCover(bookId, image.uri.toString()) else Importer.useImage(app, bookId, image.uri)
         }
 
         /** Lists a folder. Throws if the provider can't, so that a half-read folder isn't taken for the whole one. */
-        private suspend fun children(docId: String): List<Doc> {
+        private suspend fun children(dir: Doc): List<Doc> {
+            // One lost answer shouldn't end the look through a folder of thousands. Our own drives try again themselves.
+            if (link.cloud && tree.authority != CloudProvider.AUTHORITY) repeat(2) {
+                try {
+                    return list(dir.id)
+                } catch (e: IOException) {
+                    stopIfRemoved()
+                    delay(3_000)
+                }
+            }
+            return list(dir.id)
+        }
+
+        private suspend fun list(docId: String): List<Doc> {
             val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE)
             val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
             val giveUpAt = SystemClock.elapsedRealtime() + LISTING_TIMEOUT_MS
@@ -241,7 +295,7 @@ class LinkedFolders(private val app: TalewindApp) {
                 cursor.use { c ->
                     // Cloud apps may answer with what they have, even an error, while they fetch the rest.
                     if (c.extras?.getBoolean(DocumentsContract.EXTRA_LOADING) != true) {
-                        c.extras?.getString(DocumentsContract.EXTRA_ERROR)?.let { throw IOException(it) }
+                        c.extras?.getString(DocumentsContract.EXTRA_ERROR)?.let { throw if (tree.authority == CloudProvider.AUTHORITY) CloudProblem(it) else IOException(it) }
                         return buildList {
                             while (c.moveToNext()) {
                                 val id = c.getString(0)
@@ -263,10 +317,6 @@ class LinkedFolders(private val app: TalewindApp) {
 
     private fun List<Doc>.inPlayOrder() = playOrder(map { it.name }).map { this[it.toInt()] }
 
-    /** The folder already called `name` at this level, so adding the same folder twice doesn't double it. */
-    private fun shelfFolder(name: String, parent: Long?): Long? =
-        lib.shelf(parent, SortBy.TITLE, BookFilter.ALL, "").folders.firstOrNull { it.name == name }?.id
-
     private companion object {
         /** Android's own storage: files there open as they are. Everything else is downloaded first. */
         val ON_PHONE = setOf(
@@ -275,6 +325,9 @@ class LinkedFolders(private val app: TalewindApp) {
             "com.android.providers.media.documents",
         )
         const val CHECK_EVERY_SECS = 15 * 60
+        const val CHECK_CLOUD_EVERY_SECS = 24 * 60 * 60
+        const val SHOW_EVERY_MS = 5_000
+        const val AT_ONCE = 6
         const val LISTING_TIMEOUT_MS = 60_000
     }
 }

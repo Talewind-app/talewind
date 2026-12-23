@@ -10,7 +10,9 @@ Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer
 - `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, colors, app icons) in Talewind.
 
 ## Cloud storage
-Library menu + > *Add a cloud folder* opens Android's own folder picker, so any app that shares its folders there works, without Talewind signing in to anything. Dropbox's own app doesn't share folders, and iCloud has no Android app. [Round Sync](https://roundsync.com) (free) connects to Dropbox, pCloud and others and does share them. Cloud books download when played.
+Library menu + > *Add a cloud folder* opens Android's own folder picker, so any app that shares its folders there works, such as pCloud's. Install the app, sign in to it, and it's in the picker's menu. iCloud has no Android app. [Round Sync](https://roundsync.com) (free) connects to many other services and shares them too. Cloud books download when played.
+
+Dropbox's own app doesn't share folders, so Talewind signs in to Dropbox itself and then shows it as a drive in the same picker. It only asks to read, and keeps the sign-in encrypted on the phone. This needs a Dropbox app registration: scoped access, Full Dropbox, the scopes `account_info.read`, `files.metadata.read` and `files.content.read`, PKCE allowed, and the redirect address `talewind://dropbox`. Its app key goes in `dropboxAppKey` in `android/gradle.properties` and isn't secret. Without it, Dropbox isn't offered.
 
 ## Roadmap
 1. Local player: import (files, linked folders that pick up new books, cloud folders, multi-file books), folders, chapters, bookmarks, sleep timer, speed, autoplay. In.

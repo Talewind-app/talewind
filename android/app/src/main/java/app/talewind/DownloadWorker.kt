@@ -30,6 +30,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import uniffi.talewind_core.Book
+import uniffi.talewind_core.CloudClient
+import uniffi.talewind_core.CloudException
 import uniffi.talewind_core.ServerException
 import java.io.File
 import java.io.FileOutputStream
@@ -111,7 +113,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     private suspend fun downloadFromCloud(book: Book) {
         val files = app.library.files(book.id)
         downloads.set(book.id, DownloadState.Running(0f))
-        val sizes = files.map { patiently { inProvider { sizeOf(Uri.parse(it.uri)) } } }
+        val sizes = files.map { patiently { ownCloud(it.uri)?.let { (cloud, path) -> inCloud { cloud.file(path).size } } ?: inProvider { sizeOf(Uri.parse(it.uri)) } } }
         // Files whose size the app doesn't know count alike.
         val weights = if (sizes.all { it != null }) sizes.map { it!!.toDouble() } else sizes.map { 1.0 }
         val local = files.indices.map { File(downloads.dir(book.id), "$it") }
@@ -120,13 +122,37 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         var before = 0.0
         files.forEachIndexed { i, f ->
             if (!local[i].exists()) {
-                patiently { copy(Uri.parse(f.uri), sizes[i], local[i]) { part -> progress(book, ((before + part * weights[i]) / weights.sum()).toFloat()) } }
+                val onProgress = { part: Double -> progress(book, ((before + part * weights[i]) / weights.sum()).toFloat()) }
+                patiently {
+                    val own = ownCloud(f.uri)
+                    if (own == null) {
+                        copy(Uri.parse(f.uri), sizes[i], local[i], onProgress)
+                    } else {
+                        // Goes on where it broke off, which other apps' files can't.
+                        fetch(inCloud { own.first.downloadUrl(own.second) }, local[i], onProgress)
+                    }
+                }
             }
             before += weights[i]
         }
         if (!downloads.isWanted(book.id)) return
         downloads.saveTracks(book.id, Importer.readDownloaded(app, book, local))
         app.libraryChanged()
+    }
+
+    /** The account and path of a file in an account Talewind signed in to itself; null for other apps' files. */
+    private fun ownCloud(uri: String): Pair<CloudClient, String>? {
+        val doc = CloudDoc.of(Uri.parse(uri)) ?: return null
+        val client = app.clouds.client(doc.kind) ?: throw GiveUp("Sign in to ${doc.kind.label} in the settings to download this book.")
+        return client to doc.path
+    }
+
+    private inline fun <T> inCloud(action: () -> T): T = try {
+        action()
+    } catch (e: CloudException.Unreachable) {
+        throw IOException(e)
+    } catch (e: CloudException) {
+        throw GiveUp(e.message.orEmpty())
     }
 
     /** Cloud apps that were asleep refuse at first, while they connect. */

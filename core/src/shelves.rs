@@ -235,6 +235,12 @@ impl BookLibrary {
         Ok(all_folders(&self.conn())?.into_iter().find(|f| f.id == id))
     }
 
+    /// The folder called `name` directly inside `parent`, if there is one.
+    pub fn folder_named(&self, name: String, parent: Option<i64>) -> Result<Option<i64>, LibraryError> {
+        let c = self.conn();
+        Ok(c.query_row("SELECT id FROM folders WHERE name = ?1 AND parent_id IS ?2 ORDER BY id LIMIT 1", params![name, parent], |r| r.get(0)).optional()?)
+    }
+
     pub fn create_folder(&self, name: String, parent_id: Option<i64>) -> Result<i64, LibraryError> {
         let c = self.conn();
         c.execute("INSERT INTO folders (name, parent_id) VALUES (?1, ?2)", params![name, parent_id])?;
@@ -463,6 +469,16 @@ mod tests {
 
     fn titles(s: &Shelf) -> Vec<&str> {
         s.books.iter().map(|b| b.title.as_str()).collect()
+    }
+
+    #[test]
+    fn finds_a_folder_by_name() {
+        let l = BookLibrary::open(":memory:".into()).unwrap();
+        let a = l.create_folder("A".into(), None).unwrap();
+        let b = l.create_folder("B".into(), Some(a)).unwrap();
+        assert_eq!(l.folder_named("A".into(), None).unwrap(), Some(a));
+        assert_eq!(l.folder_named("B".into(), Some(a)).unwrap(), Some(b));
+        assert_eq!(l.folder_named("B".into(), None).unwrap(), None);
     }
 
     #[test]

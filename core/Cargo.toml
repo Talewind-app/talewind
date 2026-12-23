@@ -9,6 +9,7 @@ crate-type = ["cdylib", "lib"]
 name = "talewind_core"
 
 [dependencies]
+sha2 = "0.10"
 uniffi = { version = "0.28", features = ["cli"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 thiserror = "1"

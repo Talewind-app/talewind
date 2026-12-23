@@ -63,8 +63,8 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     val snackbar = remember { SnackbarHostState() }
     var screen by rememberSaveable { mutableStateOf(Screen.Library) }
     val showPlayer by vm.showPlayer.collectAsState()
-    val linked = LocalContext.current.talewind.linked
-    for (source in listOf(vm.message, library.message, linked.message)) {
+    val app = LocalContext.current.talewind
+    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message)) {
         val message by source.collectAsState()
         LaunchedEffect(message) {
             message?.let {

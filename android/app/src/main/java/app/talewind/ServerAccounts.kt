@@ -1,9 +1,6 @@
 package app.talewind
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -17,12 +14,7 @@ import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.ServerSession
 import uniffi.talewind_core.ServerSessionStore
 import java.io.IOException
-import java.security.KeyStore
 import java.util.UUID
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 val ServerKind.label: String
     get() = when (this) {
@@ -103,19 +95,13 @@ class ServerAccounts(context: Context) {
             .put("userId", s.userId).put("username", s.username)
             .put("access", s.accessToken).put("refresh", s.refreshToken).put("device", s.deviceId)
             .put("headers", JSONArray(s.headers.map { JSONArray(listOf(it.name, it.value)) }))
-        val cipher = Cipher.getInstance(TRANSFORM).apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val bytes = cipher.iv + cipher.doFinal(json.toString().toByteArray())
         // commit: the server has already retired the old refresh token.
-        prefs.edit().putString(key(s.kind), Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
+        prefs.edit().putString(key(s.kind), Secrets.encrypt(json.toString())).commit()
     }
 
     /** Null when signed out, or when the key is gone (a backup restored on another phone). */
     private fun load(kind: ServerKind): ServerSession? = runCatching {
-        val bytes = Base64.decode(prefs.getString(key(kind), null) ?: return null, Base64.NO_WRAP)
-        val cipher = Cipher.getInstance(TRANSFORM).apply {
-            init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, IV_BYTES))
-        }
-        val j = JSONObject(String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)))
+        val j = JSONObject(Secrets.decrypt(prefs.getString(key(kind), null) ?: return null))
         fun optional(name: String) = if (j.has(name)) j.getString(name) else null
         val others = j.optJSONArray("others") ?: JSONArray()
         val headers = j.optJSONArray("headers") ?: JSONArray()
@@ -132,24 +118,4 @@ class ServerAccounts(context: Context) {
             deviceId = optional("device") ?: deviceId,
         )
     }.getOrNull()
-
-    private fun key(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .build(),
-            )
-            generateKey()
-        }
-    }
-
-    private companion object {
-        const val KEY_ALIAS = "audiobookshelf_session"
-        const val TRANSFORM = "AES/GCM/NoPadding"
-        const val IV_BYTES = 12
-    }
 }

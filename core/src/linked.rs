@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS linked_seen (
   folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
   PRIMARY KEY (link_id, uri)
 );
+CREATE TABLE IF NOT EXISTS cloud_covers (
+  book_id INTEGER PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+  uri TEXT NOT NULL
+);
 ";
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -178,6 +182,16 @@ impl BookLibrary {
         Ok(book)
     }
 
+    /// Remembers where a cloud book's picture is, to be fetched once the book is on screen.
+    pub fn set_cloud_cover(&self, book: i64, uri: String) -> Result<(), LibraryError> {
+        self.conn().execute("INSERT OR REPLACE INTO cloud_covers (book_id, uri) SELECT id, ?2 FROM books WHERE id = ?1", params![book, uri])?;
+        Ok(())
+    }
+
+    pub fn cloud_cover(&self, book: i64) -> Result<Option<String>, LibraryError> {
+        Ok(self.conn().query_row("SELECT uri FROM cloud_covers WHERE book_id = ?1", [book], |r| r.get(0)).optional()?)
+    }
+
     /// Makes the books that consist of these files cloud books, keeping everything about them. Talewind
     /// used to add books from cloud folders like those on the phone, and streamed them.
     pub fn move_to_cloud(&self, uris: Vec<String>) -> Result<(), LibraryError> {
@@ -295,6 +309,9 @@ mod tests {
         let l = BookLibrary::open(":memory:".into()).unwrap();
         let one = l.add_cloud_book("dune".into(), &[file("dune", 0.0)], None).unwrap();
         assert!(one.cloud && one.duration_secs == 0.0);
+        l.set_cloud_cover(one.id, "content:cover".into()).unwrap();
+        l.set_cloud_cover(99, "content:gone".into()).unwrap();
+        assert_eq!((l.cloud_cover(one.id).unwrap().as_deref(), l.cloud_cover(99).unwrap()), (Some("content:cover"), None));
         assert_eq!(l.add_cloud_book("dune".into(), &[file("dune", 0.0)], None).unwrap().id, one.id);
         let inner = vec![Chapter { title: "a".into(), start: 0.0, duration: 4.0 }, Chapter { title: "b".into(), start: 4.0, duration: 6.0 }];
         let got = AudioFile { title: "Dune".into(), chapters: inner.clone(), ..file("dune", 10.0) };
