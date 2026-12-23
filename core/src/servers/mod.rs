@@ -1,0 +1,758 @@
+//! Audiobook servers: Audiobookshelf, Jellyfin and Plex.
+//!
+//! One client type covers all three, so the app has one way to sign in, browse, stream and sync.
+//! What each server does its own way is in its module. Calls block, so run them off the UI thread.
+
+mod audiobookshelf;
+mod jellyfin;
+mod plex;
+
+use crate::library::{Book, BookLibrary, LibraryError};
+use crate::Chapter;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use ureq::http::{HeaderName, HeaderValue, Method, Request, StatusCode};
+use ureq::Agent;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// Looking a book's progress up holds playback, so it gives up sooner.
+const PROGRESS_TIMEOUT: Duration = Duration::from_secs(5);
+/// Expanded items of long books (hundreds of files) run to several megabytes.
+const MAX_BODY: u64 = 64 * 1024 * 1024;
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum ServerKind {
+    Audiobookshelf,
+    Jellyfin,
+    Plex,
+}
+
+impl ServerKind {
+    pub(crate) const ALL: [ServerKind; 3] = [ServerKind::Audiobookshelf, ServerKind::Jellyfin, ServerKind::Plex];
+
+    /// Starts the library address of this server's books, as in `abs:<item id>`.
+    pub(crate) fn scheme(self) -> &'static str {
+        match self {
+            ServerKind::Audiobookshelf => "abs",
+            ServerKind::Jellyfin => "jellyfin",
+            ServerKind::Plex => "plex",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            ServerKind::Audiobookshelf => "Audiobookshelf",
+            ServerKind::Jellyfin => "Jellyfin",
+            ServerKind::Plex => "Plex",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum ServerError {
+    #[error("That server address isn't valid.")]
+    InvalidAddress,
+    #[error("\"{name}\" isn't a valid header name, or its value has characters a header can't hold.")]
+    InvalidHeader { name: String },
+    #[error("No {kind} server answered at that address.")]
+    WrongServer { kind: &'static str },
+    #[error("Cloudflare Access is blocking this server. Check the Client ID and Client Secret under Cloudflare Access.")]
+    CloudflareAccess,
+    #[error("The username or password is wrong.")]
+    BadCredentials,
+    #[error("This server only allows single sign-on, which Talewind doesn't support yet.")]
+    PasswordSignInDisabled,
+    #[error("Quick Connect is turned off on this server. Use your username and password.")]
+    CodeSignInDisabled,
+    #[error("The code has expired. Get a new one.")]
+    CodeExpired,
+    #[error("This Plex account has no server Talewind can reach.")]
+    NoPlexServer,
+    #[error("Your {kind} sign-in has expired. Sign in again.")]
+    SessionExpired { kind: &'static str },
+    #[error("Can't reach the {kind} server.")]
+    Unreachable { kind: &'static str, detail: String },
+    #[error("Plex isn't keeping your place. Turn on \"Store track progress\" in the library's advanced settings in Plex.")]
+    PlaceNotKept,
+    #[error("The book is no longer on the server.")]
+    NotFound,
+    #[error("The {kind} server refused the request ({status}).")]
+    Refused { kind: &'static str, status: u16 },
+    #[error("The {kind} server sent an answer Talewind doesn't understand.")]
+    BadResponse { kind: &'static str },
+    #[error("Talewind's library couldn't be updated.")]
+    Library { detail: String },
+}
+
+type Result<T> = std::result::Result<T, ServerError>;
+
+impl From<LibraryError> for ServerError {
+    fn from(e: LibraryError) -> Self {
+        ServerError::Library { detail: e.to_string() }
+    }
+}
+
+/// An extra header for every request to a server, such as a Cloudflare Access service token.
+/// (No `Debug`: the value is usually a secret.)
+#[derive(Clone, PartialEq, uniffi::Record)]
+pub struct ServerHeader {
+    pub name: String,
+    pub value: String,
+}
+
+/// A signed-in account. Holds secrets: keep it in encrypted storage. (No `Debug`, so it can't be logged.)
+#[derive(Clone, PartialEq, uniffi::Record)]
+pub struct ServerSession {
+    pub kind: ServerKind,
+    pub server_url: String,
+    /// Other addresses of the same server, for when `server_url` doesn't answer (Plex, away from home).
+    pub other_urls: Vec<String>,
+    /// Plex's id for the server. Its item ids are only unique within one server.
+    pub server_id: Option<String>,
+    pub user_id: String,
+    pub username: String,
+    pub access_token: String,
+    /// Only Audiobookshelf 2.26 and later.
+    pub refresh_token: Option<String>,
+    pub headers: Vec<ServerHeader>,
+    /// Identifies this installation to Jellyfin and Plex. The token belongs to it.
+    pub device_id: String,
+}
+
+/// Where the app keeps the session. Called whenever the server replaces the tokens: the old
+/// refresh token stops working soon after, so the new session must be stored right away.
+#[uniffi::export(with_foreign)]
+pub trait ServerSessionStore: Send + Sync {
+    fn save(&self, session: ServerSession);
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerLibrary {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerItem {
+    pub id: String,
+    pub title: String,
+    pub author: Option<String>,
+    /// 0 when the server's lists don't say (Plex).
+    pub duration_secs: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerPage {
+    pub items: Vec<ServerItem>,
+    pub has_more: bool,
+}
+
+/// One audio file of a book, in play order.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerTrack {
+    pub url: String,
+    /// Where the file starts within the whole book.
+    pub start_secs: f64,
+    pub duration_secs: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct RemoteProgress {
+    position_secs: f64,
+    finished: bool,
+    updated_ms: i64,
+}
+
+/// What a sign-in talks to before there is a session.
+struct Door {
+    kind: ServerKind,
+    agent: Agent,
+    base: String,
+    headers: Vec<ServerHeader>,
+    device_id: String,
+}
+
+impl Door {
+    fn new(kind: ServerKind, address: &str, headers: Vec<ServerHeader>, device_id: String) -> Result<Self> {
+        Ok(Self { kind, agent: agent(), base: normalize_address(address)?, headers: clean_headers(headers)?, device_id })
+    }
+
+    /// Fetches a page that says what the server is. If the server sends http:// on to https://, later
+    /// requests go there directly, so neither the password nor the audio depends on a redirect.
+    fn probe(&mut self, path: &str) -> Result<Value> {
+        for _ in 0..3 {
+            let url = format!("{}{path}", self.base);
+            let reply = exchange(&self.agent, self.kind, Method::GET, &url, &self.headers, &[], None, TIMEOUT)?;
+            if let Some(next) = reply.location.as_deref().and_then(|l| same_host_base(&url, l, path)) {
+                self.base = next;
+                continue;
+            }
+            if !reply.status.is_success() {
+                break;
+            }
+            return serde_json::from_str(&reply.body).map_err(|_| ServerError::WrongServer { kind: self.kind.name() });
+        }
+        Err(ServerError::WrongServer { kind: self.kind.name() })
+    }
+
+    fn post(&self, path: &str, own: &[(&str, String)], body: Value) -> Result<Reply> {
+        exchange(&self.agent, self.kind, Method::POST, &format!("{}{path}", self.base), &self.headers, own, Some(&body), TIMEOUT)
+    }
+
+    fn session(self, user_id: String, username: String, access_token: String) -> ServerSession {
+        ServerSession {
+            kind: self.kind,
+            server_url: self.base,
+            other_urls: vec![],
+            server_id: None,
+            user_id,
+            username,
+            access_token,
+            refresh_token: None,
+            headers: self.headers,
+            device_id: self.device_id,
+        }
+    }
+}
+
+/// Signs in with a username and password (Audiobookshelf and Jellyfin). `address` may leave out
+/// `http://` or `https://`. `device_id` is a random id the app keeps for as long as it's installed.
+#[uniffi::export]
+pub fn server_sign_in(
+    kind: ServerKind,
+    address: String,
+    username: String,
+    password: String,
+    headers: Vec<ServerHeader>,
+    device_id: String,
+) -> Result<ServerSession> {
+    let door = Door::new(kind, &address, headers, device_id)?;
+    match kind {
+        ServerKind::Audiobookshelf => audiobookshelf::sign_in(door, &username, &password),
+        ServerKind::Jellyfin => jellyfin::sign_in(door, &username, &password),
+        ServerKind::Plex => Err(ServerError::PasswordSignInDisabled),
+    }
+}
+
+/// Signing in by entering a short code somewhere you're already signed in: Plex's link page, or
+/// Jellyfin's Quick Connect.
+#[derive(uniffi::Object)]
+pub struct CodeSignIn {
+    code: String,
+    pending: Pending,
+}
+
+enum Pending {
+    Jellyfin(jellyfin::QuickConnect),
+    Plex(plex::Pin),
+}
+
+#[uniffi::export]
+impl CodeSignIn {
+    /// Asks for a code. For Plex, `address` may be blank: the account knows its servers.
+    #[uniffi::constructor]
+    pub fn start(kind: ServerKind, address: String, headers: Vec<ServerHeader>, device_id: String) -> Result<Self> {
+        let (code, pending) = match kind {
+            ServerKind::Jellyfin => {
+                let (code, q) = jellyfin::QuickConnect::start(Door::new(kind, &address, headers, device_id)?)?;
+                (code, Pending::Jellyfin(q))
+            }
+            ServerKind::Plex => {
+                let (code, p) = plex::Pin::start(&address, clean_headers(headers)?, device_id)?;
+                (code, Pending::Plex(p))
+            }
+            ServerKind::Audiobookshelf => return Err(ServerError::CodeSignInDisabled),
+        };
+        Ok(Self { code, pending })
+    }
+
+    pub fn code(&self) -> String {
+        self.code.clone()
+    }
+
+    /// Whether the code has been entered; ask every few seconds. `None` means not yet.
+    pub fn poll(&self) -> Result<Option<ServerSession>> {
+        match &self.pending {
+            Pending::Jellyfin(q) => q.poll(),
+            Pending::Plex(p) => p.poll(),
+        }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct ServerClient {
+    agent: Agent,
+    kind: ServerKind,
+    /// Held during a token refresh, so requests that expire together refresh once.
+    session: Mutex<ServerSession>,
+    store: Arc<dyn ServerSessionStore>,
+    /// Plex's tracks by book, which progress is kept on.
+    plex_tracks: Mutex<HashMap<String, Vec<plex::Track>>>,
+    /// Seen Plex give a place back, which it only does in libraries set up for it.
+    plex_keeps_places: AtomicBool,
+}
+
+#[uniffi::export]
+impl ServerClient {
+    #[uniffi::constructor]
+    pub fn new(session: ServerSession, store: Arc<dyn ServerSessionStore>) -> Self {
+        Self { agent: agent(), kind: session.kind, session: Mutex::new(session), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
+    }
+
+    pub fn kind(&self) -> ServerKind {
+        self.kind
+    }
+
+    pub fn server_url(&self) -> String {
+        self.session.lock().unwrap().server_url.clone()
+    }
+
+    /// Replaces the extra headers (Cloudflare Access and the like) and stores them.
+    pub fn set_headers(&self, headers: Vec<ServerHeader>) -> Result<()> {
+        let headers = clean_headers(headers)?;
+        let mut s = self.session.lock().unwrap();
+        s.headers = headers;
+        self.store.save(s.clone());
+        Ok(())
+    }
+
+    /// The headers an audio or cover request needs, or none when `url` isn't on this server. Fresh
+    /// for at least the next couple of minutes, so ask for every connection.
+    pub fn request_headers(&self, url: String) -> Result<HashMap<String, String>> {
+        if !self.owns_url(&url) {
+            return Ok(HashMap::new());
+        }
+        let s = self.fresh_session()?;
+        let mut all: HashMap<_, _> = s.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+        all.extend(own_headers(&s).into_iter().map(|(k, v)| (k.to_owned(), v)));
+        Ok(all)
+    }
+
+    pub fn cover_url(&self, item_id: String) -> String {
+        let id = encode(plex::rating_key(&item_id));
+        let path = match self.kind {
+            ServerKind::Audiobookshelf => format!("/api/items/{id}/cover?width=400"),
+            ServerKind::Jellyfin => format!("/Items/{id}/Images/Primary?fillWidth=400&quality=90"),
+            ServerKind::Plex => format!("/library/metadata/{id}/thumb"),
+        };
+        self.server_url() + &path
+    }
+
+    /// The libraries that can hold audiobooks.
+    pub fn libraries(&self) -> Result<Vec<ServerLibrary>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::libraries(self),
+            ServerKind::Jellyfin => jellyfin::libraries(self),
+            ServerKind::Plex => plex::libraries(self),
+        }
+    }
+
+    /// One page of a library, by title. Pages count from 0.
+    pub fn items(&self, library_id: String, page: u32, limit: u32) -> Result<ServerPage> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::items(self, &library_id, page, limit),
+            ServerKind::Jellyfin => jellyfin::items(self, &library_id, page, limit),
+            ServerKind::Plex => plex::items(self, &library_id, page, limit),
+        }
+    }
+
+    pub fn search(&self, library_id: String, query: String) -> Result<Vec<ServerItem>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::search(self, &library_id, &query),
+            ServerKind::Jellyfin => jellyfin::search(self, &library_id, &query),
+            ServerKind::Plex => plex::search(self, &library_id, &query),
+        }
+    }
+
+    /// Books this account has started, most recent first. Plex can't leave out finished ones.
+    pub fn in_progress(&self) -> Result<Vec<ServerItem>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::in_progress(self),
+            ServerKind::Jellyfin => jellyfin::in_progress(self),
+            ServerKind::Plex => plex::in_progress(self),
+        }
+    }
+
+    /// The book's audio files. Ask right before playing: a file's address can change.
+    pub fn tracks(&self, item_id: String) -> Result<Vec<ServerTrack>> {
+        let tracks = match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::tracks(self, &item_id)?,
+            ServerKind::Jellyfin => jellyfin::tracks(self, &item_id)?,
+            ServerKind::Plex => plex::tracks(self, &item_id)?,
+        };
+        if tracks.is_empty() { Err(ServerError::NotFound) } else { Ok(tracks) }
+    }
+
+    /// The book's chapters in whole-book time; empty when the server has none.
+    pub fn chapters(&self, item_id: String) -> Result<Vec<Chapter>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::chapters(self, &item_id),
+            ServerKind::Jellyfin => jellyfin::chapters(self, &item_id),
+            ServerKind::Plex => plex::chapters(self, &item_id),
+        }
+    }
+
+    /// Settles one book with the server and returns it as it now stands. Progress made here that the
+    /// server hasn't seen is sent, unless the book was played later on another device, whose place
+    /// then wins. Books that aren't from this server come back unchanged.
+    pub fn sync_book(&self, library: Arc<BookLibrary>, book_id: i64) -> Result<Book> {
+        let book = library.book(book_id)?.ok_or(ServerError::NotFound)?;
+        let (Some(item_id), true) = (book.remote_item.clone(), book.server == Some(self.kind)) else { return Ok(book) };
+        match decide(&book, self.progress(&item_id)?) {
+            SyncAction::Push => self.push(&library, &book, &item_id)?,
+            SyncAction::Pull(r) => {
+                let position = if r.finished { book.duration_secs } else { r.position_secs };
+                library.apply_remote(&book, position, r.finished, r.updated_ms / 1000, now_secs())?;
+            }
+            SyncAction::Nothing => library.mark_synced(&book, now_secs())?,
+        }
+        library.book(book_id)?.ok_or(ServerError::NotFound)
+    }
+
+    /// Settles every book from this server except `playing`, whose place the player owns. A book the
+    /// server no longer has is skipped; any other failure stops, and the rest waits for the next sync.
+    pub fn sync_all(&self, library: Arc<BookLibrary>, playing: Option<i64>) -> Result<()> {
+        for b in library.books()? {
+            if b.server != Some(self.kind) || Some(b.id) == playing {
+                continue;
+            }
+            match self.sync_book(library.clone(), b.id) {
+                Ok(_) | Err(ServerError::NotFound) | Err(ServerError::Refused { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends the position of the book being played, if it changed since the last send.
+    pub fn push_progress(&self, library: Arc<BookLibrary>, book_id: i64) -> Result<()> {
+        let Some(book) = library.book(book_id)?.filter(|b| b.sync_pending && b.server == Some(self.kind)) else { return Ok(()) };
+        match &book.remote_item {
+            Some(item_id) => self.push(&library, &book, item_id),
+            None => Ok(()),
+        }
+    }
+
+    /// Ends the session on the server. Signing out goes ahead here even if this fails.
+    pub fn sign_out(&self) -> Result<()> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::sign_out(self),
+            ServerKind::Jellyfin => self.send(Method::POST, "/Sessions/Logout", None),
+            // The token belongs to the person's Plex account, which lists and removes devices itself.
+            ServerKind::Plex => Ok(()),
+        }
+    }
+}
+
+impl ServerClient {
+    fn owns_url(&self, url: &str) -> bool {
+        let s = self.session.lock().unwrap();
+        std::iter::once(&s.server_url).chain(&s.other_urls).any(|base| url.strip_prefix(base.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    }
+
+    fn fresh_session(&self) -> Result<ServerSession> {
+        let mut s = self.session.lock().unwrap();
+        if self.kind == ServerKind::Audiobookshelf && audiobookshelf::expires_soon(&s) {
+            audiobookshelf::refresh(self, &mut s)?;
+        }
+        Ok(s.clone())
+    }
+
+    fn progress(&self, item_id: &str) -> Result<Option<RemoteProgress>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::progress(self, item_id),
+            ServerKind::Jellyfin => jellyfin::progress(self, item_id),
+            ServerKind::Plex => plex::progress(self, item_id),
+        }
+    }
+
+    fn push(&self, library: &BookLibrary, book: &Book, item_id: &str) -> Result<()> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::push(self, book, item_id)?,
+            ServerKind::Jellyfin => jellyfin::push(self, book, item_id)?,
+            ServerKind::Plex => plex::push(self, book, item_id)?,
+        }
+        Ok(library.mark_synced(book, now_secs())?)
+    }
+
+    fn get(&self, path: &str) -> Result<Value> {
+        self.get_within(path, TIMEOUT)
+    }
+
+    fn get_within(&self, path: &str, timeout: Duration) -> Result<Value> {
+        serde_json::from_str(&self.request(Method::GET, path, None, timeout)?).map_err(|_| self.bad_response())
+    }
+
+    /// For requests whose answer says nothing useful.
+    fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<()> {
+        self.request(method, path, body, TIMEOUT).map(|_| ())
+    }
+
+    fn bad_response(&self) -> ServerError {
+        ServerError::BadResponse { kind: self.kind.name() }
+    }
+
+    /// Sends a signed-in request. It tries once more after a 401 that new tokens may fix, and after
+    /// finding the server at another of its addresses.
+    fn request(&self, method: Method, path: &str, body: Option<&Value>, timeout: Duration) -> Result<String> {
+        let (mut refreshed, mut moved) = (false, false);
+        loop {
+            let s = self.fresh_session()?;
+            let url = format!("{}{path}", s.server_url);
+            let reply = match exchange(&self.agent, self.kind, method.clone(), &url, &s.headers, &own_headers(&s), body, timeout) {
+                Err(e @ ServerError::Unreachable { .. }) if !moved && self.kind == ServerKind::Plex => {
+                    moved = true;
+                    if self.move_address(&s) { continue } else { return Err(e) }
+                }
+                other => other?,
+            };
+            match reply.status.as_u16() {
+                200..=299 => return Ok(reply.body),
+                401 if !refreshed && self.kind == ServerKind::Audiobookshelf => {
+                    refreshed = true;
+                    let mut current = self.session.lock().unwrap();
+                    // Another request may have refreshed it meanwhile.
+                    if current.access_token == s.access_token {
+                        audiobookshelf::refresh(self, &mut current)?;
+                    }
+                }
+                401 => return Err(ServerError::SessionExpired { kind: self.kind.name() }),
+                404 => return Err(ServerError::NotFound),
+                status => return Err(ServerError::Refused { kind: self.kind.name(), status }),
+            }
+        }
+    }
+
+    /// Switches to another address the server answers at. False if there is none.
+    fn move_address(&self, tried: &ServerSession) -> bool {
+        let Some(id) = &tried.server_id else { return false };
+        let Some(found) = plex::first_reachable(&self.agent, &tried.other_urls, id, &tried.headers) else { return false };
+        let mut s = self.session.lock().unwrap();
+        if s.server_url == tried.server_url {
+            s.other_urls.retain(|u| *u != found);
+            let old = std::mem::replace(&mut s.server_url, found);
+            s.other_urls.push(old);
+            self.store.save(s.clone());
+        }
+        true
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum SyncAction {
+    Push,
+    Pull(RemoteProgress),
+    Nothing,
+}
+
+fn decide(local: &Book, remote: Option<RemoteProgress>) -> SyncAction {
+    let played = local.last_played_at.unwrap_or(0);
+    match remote {
+        None if local.sync_pending => SyncAction::Push,
+        None => SyncAction::Nothing,
+        // Servers keep milliseconds, this library whole seconds.
+        Some(r) if local.sync_pending && played >= r.updated_ms / 1000 => SyncAction::Push,
+        // Plex drops places in a file's first minute, and stamps what it's sent with its own clock. So
+        // its answer only counts when it's clearly from a later play than the one here.
+        Some(r) if local.server == Some(ServerKind::Plex) && r.updated_ms / 1000 <= played + plex::CLOCK_SLACK_SECS => {
+            if local.sync_pending { SyncAction::Push } else { SyncAction::Nothing }
+        }
+        // Nothing unsent here, so the server is right whatever the two clocks say.
+        Some(r) => SyncAction::Pull(r),
+    }
+}
+
+/// The headers that identify the account and the app to the server.
+fn own_headers(s: &ServerSession) -> Vec<(&'static str, String)> {
+    match s.kind {
+        ServerKind::Audiobookshelf => vec![("Authorization", format!("Bearer {}", s.access_token))],
+        ServerKind::Jellyfin => vec![("Authorization", jellyfin::authorization(&s.device_id, Some(&s.access_token)))],
+        ServerKind::Plex => plex::headers(&s.device_id, Some(&s.access_token)),
+    }
+}
+
+struct Reply {
+    status: StatusCode,
+    location: Option<String>,
+    body: String,
+}
+
+/// One request. Redirects aren't followed: they would carry the extra headers to another site.
+#[allow(clippy::too_many_arguments)]
+fn exchange(
+    agent: &Agent,
+    kind: ServerKind,
+    method: Method,
+    url: &str,
+    extra: &[ServerHeader],
+    own: &[(&str, String)],
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<Reply> {
+    let unreachable = |e: ureq::Error| ServerError::Unreachable { kind: kind.name(), detail: e.to_string() };
+    let mut req = Request::builder().method(method.clone()).uri(url).header("Accept", "application/json");
+    for h in extra {
+        req = req.header(&h.name, &h.value);
+    }
+    for (k, v) in own {
+        req = req.header(*k, v);
+    }
+    let sent = if body.is_some() || method == Method::POST || method == Method::PATCH {
+        let text = body.map(Value::to_string).unwrap_or_default();
+        let req = req.header("Content-Type", "application/json").body(text).map_err(|_| ServerError::InvalidAddress)?;
+        agent.run(agent.configure_request(req).timeout_global(Some(timeout)).build())
+    } else {
+        let req = req.body(()).map_err(|_| ServerError::InvalidAddress)?;
+        agent.run(agent.configure_request(req).timeout_global(Some(timeout)).build())
+    };
+    let mut res = sent.map_err(unreachable)?;
+    let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let location = header("location").filter(|_| res.status().is_redirection());
+    let asks_cloudflare = header("www-authenticate").is_some_and(|v| v.contains("Cloudflare-Access"));
+    let status = res.status();
+    let body = res.body_mut().with_config().limit(MAX_BODY).read_to_string().map_err(unreachable)?;
+    if location.as_deref().is_some_and(|l| l.contains(".cloudflareaccess.com/"))
+        || (matches!(status.as_u16(), 401 | 403) && (asks_cloudflare || body.contains("Cloudflare Access") || body.contains("cloudflareaccess.com")))
+    {
+        return Err(ServerError::CloudflareAccess);
+    }
+    Ok(Reply { status, location, body })
+}
+
+fn agent() -> Agent {
+    Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .user_agent("Talewind")
+        .build()
+        .into()
+}
+
+/// The base address a probe was sent on to, if that's the same host (http to https, or a subpath).
+fn same_host_base(from: &str, location: &str, path: &str) -> Option<String> {
+    let from: ureq::http::Uri = from.parse().ok()?;
+    let to: ureq::http::Uri = if location.starts_with('/') {
+        format!("{}://{}{location}", from.scheme_str()?, from.authority()?).parse().ok()?
+    } else {
+        location.parse().ok()?
+    };
+    let downgrade = from.scheme_str() == Some("https") && to.scheme_str() != Some("https");
+    if from.host() != to.host() || downgrade {
+        return None;
+    }
+    Some(format!("{}://{}{}", to.scheme_str()?, to.authority()?, to.path().strip_suffix(path)?))
+}
+
+/// Drops empty rows, and refuses what can't be sent or would break the server's own sign-in.
+fn clean_headers(headers: Vec<ServerHeader>) -> Result<Vec<ServerHeader>> {
+    let mut clean: Vec<ServerHeader> = Vec::new();
+    for h in headers {
+        let (name, value) = (h.name.trim().to_owned(), h.value.trim().to_owned());
+        if name.is_empty() && value.is_empty() {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let reserved = ["authorization", "accept", "content-type", "content-length", "host", "connection", "transfer-encoding", "range"];
+        let valid = HeaderName::from_bytes(name.as_bytes()).is_ok() && HeaderValue::from_str(&value).is_ok() && value.is_ascii();
+        if !valid || value.is_empty() || reserved.contains(&lower.as_str()) || lower.starts_with("x-plex-") {
+            return Err(ServerError::InvalidHeader { name });
+        }
+        // The last one wins, as in BookPlayer.
+        clean.retain(|c| !c.name.eq_ignore_ascii_case(&name));
+        clean.push(ServerHeader { name, value });
+    }
+    Ok(clean)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// Percent-encodes everything but unreserved characters (`+` in a query would arrive as a space).
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// When a JWT expires; `None` for tokens that don't.
+fn token_expiry(token: &str) -> Option<i64> {
+    let payload = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+    serde_json::from_slice::<Value>(&payload).ok()?["exp"].as_i64()
+}
+
+/// Turns chapter starts into chapters that each run to the next one, the last to `end`.
+fn chapters_from_starts(mut starts: Vec<(String, f64)>, end: f64) -> Vec<Chapter> {
+    starts.retain(|(_, start)| *start < end);
+    starts.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let ends: Vec<f64> = starts.iter().skip(1).map(|s| s.1).chain([end]).collect();
+    starts
+        .into_iter()
+        .zip(ends)
+        .enumerate()
+        .filter(|(_, ((_, start), end))| end > start)
+        .map(|(i, ((title, start), end))| Chapter {
+            title: if title.trim().is_empty() { format!("Chapter {}", i + 1) } else { title },
+            start,
+            duration: end - start,
+        })
+        .collect()
+}
+
+/// A base address without a trailing slash. With no scheme typed, home-network addresses get
+/// `http://` and anything else `https://`, so a password never goes over the internet in the clear
+/// unless the person typed `http://` themselves.
+fn normalize_address(input: &str) -> Result<String> {
+    let input = input.trim();
+    let lower = input.to_ascii_lowercase();
+    let full = if lower.starts_with("http://") || lower.starts_with("https://") {
+        input.to_owned()
+    } else if input.contains("://") {
+        return Err(ServerError::InvalidAddress);
+    } else {
+        format!("{}://{input}", if is_home_host(input) { "http" } else { "https" })
+    };
+    let uri: ureq::http::Uri = full.parse().map_err(|_| ServerError::InvalidAddress)?;
+    let authority =
+        uri.authority().filter(|a| !a.host().is_empty() && !a.as_str().contains('@')).ok_or(ServerError::InvalidAddress)?;
+    let scheme = uri.scheme_str().ok_or(ServerError::InvalidAddress)?;
+    let path = uri.path().trim_end_matches('/');
+    // What the address bar shows in a browser: ABS's sign-in page, Jellyfin's and Plex's web apps.
+    let path = ["/login", "/web/index.html", "/web"].iter().find_map(|s| path.strip_suffix(s)).unwrap_or(path);
+    Ok(format!("{scheme}://{}{path}", authority.as_str().to_ascii_lowercase()))
+}
+
+fn is_home_host(address: &str) -> bool {
+    let authority = address.split('/').next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    match host.parse::<IpAddr>() {
+        // 100.64.0.0/10 is what Tailscale uses.
+        Ok(IpAddr::V4(ip)) => {
+            ip.is_private() || ip.is_loopback() || ip.is_link_local() || (ip.octets()[0] == 100 && ip.octets()[1] & 0xC0 == 64)
+        }
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || (ip.segments()[0] & 0xFE00) == 0xFC00 || (ip.segments()[0] & 0xFFC0) == 0xFE80,
+        Err(_) => !host.contains('.') || host.ends_with(".local") || host.ends_with(".lan"),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -133,8 +133,10 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Tells the server right away about changes to its books. */
     private fun sendProgress(ids: List<Long>) {
-        val client = app.talewind.absAccount.client.value ?: return
-        app.talewind.backgroundScope.launch { ids.forEach { runCatching { client.pushProgress(lib, it) } } }
+        app.talewind.backgroundScope.launch {
+            ids.forEach { id -> runCatching { lib.book(id)?.let(app.talewind.servers::clientFor)?.pushProgress(lib, id) } }
+            changed()
+        }
     }
 
     fun rename(book: Book, title: String, author: String) {

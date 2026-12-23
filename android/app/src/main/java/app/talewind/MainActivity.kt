@@ -11,12 +11,11 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.platform.LocalContext
 
 class MainActivity : ComponentActivity() {
     private val vm: PlayerViewModel by viewModels()
     private val library: LibraryViewModel by viewModels()
-    private val abs: AbsViewModel by viewModels()
+    private val servers: ServerViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -31,21 +30,20 @@ class MainActivity : ComponentActivity() {
                 val bars = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
             }
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) { TalewindRoot(vm, library, abs) }
+            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) { TalewindRoot(vm, library, servers) }
         }
     }
 
     override fun onStart() {
         super.onStart()
-        vm.syncWithServer()
+        vm.syncWithServers()
     }
 }
 
 private enum class Screen { Library, Server, Settings }
 
 @Composable
-fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, abs: AbsViewModel) {
-    val account = LocalContext.current.talewind.absAccount
+fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: ServerViewModel) {
     val snackbar = remember { SnackbarHostState() }
     var screen by rememberSaveable { mutableStateOf(Screen.Library) }
     val showPlayer by vm.showPlayer.collectAsState()
@@ -61,7 +59,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, abs: AbsViewMod
     val toLibrary = { screen = Screen.Library }
     when {
         showPlayer -> PlayerScreen(vm, snackbar)
-        screen == Screen.Server -> AbsScreen(abs, vm, snackbar, coverUrl = { account.client.value?.coverUrl(it) }, onBack = toLibrary)
+        screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
         screen == Screen.Settings -> SettingsScreen(vm, onBack = toLibrary)
         else -> LibraryScreen(library, vm, snackbar, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
     }

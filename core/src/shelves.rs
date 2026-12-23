@@ -519,7 +519,7 @@ mod tests {
     fn server_books_stay_out_of_volumes() {
         let l = lib();
         let a = add(&l, "A", 1.0);
-        let r = l.add_remote_book("i".into(), "R".into(), None, 1.0).unwrap().id;
+        let r = l.add_remote_book(crate::servers::ServerKind::Audiobookshelf, "i".into(), "R".into(), None, 1.0).unwrap().id;
         assert_eq!(l.combine(&[a, r], "x".into()).unwrap(), None);
         assert_eq!(l.books().unwrap().len(), 2);
     }
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(l.next_book(a, SortBy::Recent, false).unwrap().unwrap().id, c);
         assert_eq!(l.next_book(a, SortBy::Title, true).unwrap().unwrap().id, b);
         assert_eq!(l.next_book(c, SortBy::Title, true).unwrap(), None);
-        let r = l.add_remote_book("i".into(), "R".into(), None, 100.0).unwrap().id;
+        let r = l.add_remote_book(crate::servers::ServerKind::Audiobookshelf, "i".into(), "R".into(), None, 100.0).unwrap().id;
         l.save_position(r, 50.0, 100.0, 1).unwrap();
         l.set_finished(&[r], true, 2).unwrap();
         l.set_finished(&[r], false, 3).unwrap();

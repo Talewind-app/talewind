@@ -7,22 +7,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import uniffi.talewind_core.AbsException
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.Chapter
+import uniffi.talewind_core.ServerException
 import uniffi.talewind_core.chapterAt
 import uniffi.talewind_core.smartRewind
 
 /** A book ready for the player, with its chapters already in the library. */
 class LoadedBook(val book: Book, val items: List<MediaItem>, val startSecs: Double, val speed: Float)
 
-class SignInNeeded : Exception("Sign in to Audiobookshelf to play this book.")
+class SignInNeeded(server: String) : Exception("Sign in to $server to play this book.")
 
 /** Gets books ready to play, for the screens and for the player's own autoplay. */
 class BookLoader(private val context: Context) {
     private val lib = context.library
 
-    /** Throws [AbsException] or [SignInNeeded]. Returns null if the book was removed. */
+    /** Throws [ServerException] or [SignInNeeded]. Returns null if the book was removed. */
     suspend fun load(bookId: Long): LoadedBook? = withContext(Dispatchers.IO) {
         val book = lib.book(bookId) ?: return@withContext null
         val itemId = book.remoteItem
@@ -40,11 +40,11 @@ class BookLoader(private val context: Context) {
     }
 
     private suspend fun loadFromServer(book: Book, itemId: String): LoadedBook? = coroutineScope {
-        val client = context.talewind.absAccount.client.value ?: throw SignInNeeded()
+        val client = context.talewind.servers.clientFor(book) ?: throw SignInNeeded(book.server?.label ?: "the server")
         val saved = lib.chapters(book.id)
         // The book plays without chapters if only they fail.
         val fetched = async { runCatching { client.chapters(itemId) }.getOrDefault(emptyList()) }
-        val synced = async { try { client.syncBook(lib, book.id) } catch (e: AbsException) { lib.book(book.id) } }
+        val synced = async { try { client.syncBook(lib, book.id) } catch (e: ServerException) { lib.book(book.id) } }
         val tracks = client.tracks(itemId)
         val chapters = fetched.await().ifEmpty {
             if (tracks.size > 1) tracks.mapIndexed { i, t -> Chapter("Part ${i + 1}", t.startSecs, t.durationSecs) } else emptyList()

@@ -17,14 +17,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.talewind_core.AbsException
-import uniffi.talewind_core.AbsItem
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.Chapter
+import uniffi.talewind_core.ServerClient
+import uniffi.talewind_core.ServerException
+import uniffi.talewind_core.ServerItem
+import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.chapterAt
+import kotlin.math.abs
 
 data class PlayerUi(
     val book: Book? = null,
@@ -40,7 +43,7 @@ data class PlayerUi(
 
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val lib = app.library
-    private val account = app.talewind.absAccount
+    private val servers = app.talewind.servers
     private val settings = app.talewind.settings
     private val _ui = MutableStateFlow(PlayerUi())
     val ui: StateFlow<PlayerUi> = _ui
@@ -52,7 +55,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     val showPlayer = MutableStateFlow(false)
     private var controller: MediaController? = null
     private var opening: Job? = null
-    private var syncing: Job? = null
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing
 
     init {
         viewModelScope.launch { app.talewind.sleep.collect { _ui.value = _ui.value.copy(sleep = it) } }
@@ -78,7 +82,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
                     override fun onPlayerError(error: PlaybackException) {
                         // The core's own words (such as an expired sign-in) are nested inside the player's error.
-                        val cause = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is AbsException }
+                        val cause = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is ServerException }
                         message.value = cause?.message ?: "Couldn't play this book (${error.errorCodeName})."
                     }
                 })
@@ -88,7 +92,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     _ui.value = _ui.value.copy(isPlaying = c.isPlaying)
                 }
             }
-            syncWithServer()
+            syncWithServers()
             tickLoop()
         }
     }
@@ -120,27 +124,54 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         showChapters()
     }
 
-    /** Trades progress with Audiobookshelf for every server book, so the library shows where you really are. */
-    fun syncWithServer() {
-        val client = account.client.value ?: return
+    /**
+     * Trades progress with the servers for every server book, so the library shows where you really are.
+     * `asked` is for the sync button, which says how it went.
+     */
+    fun syncWithServers(asked: Boolean = false) {
+        val clients = servers.clients.value.values
         val c = controller ?: return
-        if (syncing?.isActive == true) return
+        if (clients.isEmpty() || !_syncing.compareAndSet(false, true)) return
         val loaded = c.currentMediaItem?.bookId // The controller may only be asked on the main thread.
-        syncing = viewModelScope.launch {
+        viewModelScope.launch {
+            var problem: ServerException? = null
             try {
-                withContext(Dispatchers.IO) { client.syncAll(lib, loaded) }
-            } catch (e: AbsException.SessionExpired) {
-                message.value = e.message
-            } catch (e: AbsException) {
-                // Away from home, most likely: unsent progress waits for the next sync.
+                for (client in clients) {
+                    try {
+                        withContext(Dispatchers.IO) { client.syncAll(lib, loaded) }
+                        loaded?.let(lib::book)?.takeIf { it.server == client.kind() }?.let { syncLoaded(c, client, it) }
+                    } catch (e: ServerException) {
+                        problem = e
+                    }
+                }
+            } finally {
+                _syncing.value = false
             }
             refresh()
+            when {
+                asked -> message.value = problem?.message ?: "Progress synced."
+                // Any other trouble is most likely being away from home: unsent progress waits for the next sync.
+                problem is ServerException.SessionExpired || problem is ServerException.CloudflareAccess -> message.value = problem.message
+            }
         }
     }
 
-    /** Adds a book from the server to the library and plays it. */
-    fun playFromServer(item: AbsItem) {
-        val book = lib.addRemoteBook(item.id, item.title, item.author, item.durationSecs)
+    /** The book in the player: playing here it's the latest anywhere, and paused it may have moved on elsewhere. */
+    private suspend fun syncLoaded(c: MediaController, client: ServerClient, book: Book) {
+        if (c.currentMediaItem?.bookId != book.id) return
+        if (c.isPlaying) {
+            lib.savePosition(book.id, c.bookPositionSecs, c.bookDurationSecs, System.currentTimeMillis() / 1000)
+            withContext(Dispatchers.IO) { client.pushProgress(lib, book.id) }
+            return
+        }
+        val now = withContext(Dispatchers.IO) { client.syncBook(lib, book.id) }
+        val moved = !now.finished && abs(now.positionSecs - book.positionSecs) > 2
+        if (moved && !c.isPlaying && c.currentMediaItem?.bookId == book.id) c.seekToBookPosition(now.positionSecs)
+    }
+
+    /** Adds a book from a server to the library and plays it. */
+    fun playFromServer(kind: ServerKind, item: ServerItem) {
+        val book = lib.addRemoteBook(kind, item.id, item.title, item.author, item.durationSecs)
         refresh()
         play(book)
     }
@@ -158,7 +189,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 c.open(loaded)
                 show(loaded.book)
                 refresh()
-            } catch (e: AbsException) {
+            } catch (e: ServerException) {
                 message.value = e.message
             } catch (e: SignInNeeded) {
                 message.value = e.message

@@ -6,9 +6,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import uniffi.talewind_core.AbsTrack
 import uniffi.talewind_core.AudioFile
 import uniffi.talewind_core.Book
+import uniffi.talewind_core.ServerTrack
 
 /**
  * A book in the player is a playlist with one entry per audio file. Each entry carries its book and
@@ -26,7 +26,7 @@ fun localBookItems(book: Book, files: List<AudioFile>, coverUrl: String?): List<
     return files.map { f -> bookItem(book, f.uri, start, total, coverUrl).also { start += f.durationSecs } }
 }
 
-fun serverBookItems(book: Book, tracks: List<AbsTrack>, coverUrl: String): List<MediaItem> {
+fun serverBookItems(book: Book, tracks: List<ServerTrack>, coverUrl: String): List<MediaItem> {
     val total = tracks.last().let { it.startSecs + it.durationSecs }
     return tracks.map { bookItem(book, it.url, it.startSecs, total, coverUrl) }
 }

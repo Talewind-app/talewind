@@ -82,7 +82,8 @@ fun LibraryScreen(
                     actions = {
                         IconButton(onClick = { library.search("") }) { Icon(Icons.Default.Search, "Search") }
                         SortMenu(ui.sort, prefs.grid, library)
-                        IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Audiobookshelf server") }
+                        SyncButton(player)
+                        IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Servers") }
                         IconButton(onClick = onOpenSettings) { Icon(Icons.Default.Settings, "Settings") }
                     },
                 )
@@ -119,7 +120,7 @@ fun LibraryScreen(
                         when {
                             !plain -> "No books found"
                             ui.folder != null -> "This folder is empty"
-                            else -> "Tap + to add audiobooks, or the cloud to connect to Audiobookshelf"
+                            else -> "Tap + to add audiobooks, or the cloud to connect to Audiobookshelf, Jellyfin or Plex"
                         },
                         Modifier.padding(32.dp), textAlign = TextAlign.Center,
                     )
@@ -326,8 +327,7 @@ private fun FolderItem(f: Folder, grid: Boolean, selected: Boolean, onClick: () 
 @Composable
 private fun BookItem(b: Book, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val left = if (b.finished) "Finished" else if (b.positionSecs >= 1) "${duration(b.durationSecs - b.positionSecs)} left" else duration(b.durationSecs)
-    val source = if (b.remoteItem != null) "Audiobookshelf" else null
-    LibraryItem(b.title, listOfNotNull(b.author, left, source).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick) { m -> Cover(b, m) }
+    LibraryItem(b.title, listOfNotNull(b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick) { m -> Cover(b, m) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

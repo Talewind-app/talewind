@@ -25,7 +25,7 @@ object Covers {
 
     /** Where the book's cover is, or null if it has none. */
     fun of(context: Context, book: Book): String? {
-        book.remoteItem?.let { return context.talewind.absAccount.client.value?.coverUrl(it) }
+        book.remoteItem?.let { return context.talewind.servers.clientFor(book)?.coverUrl(it) }
         return file(context, book.id).takeIf(File::exists)?.let { Uri.fromFile(it).toString() }
     }
 }

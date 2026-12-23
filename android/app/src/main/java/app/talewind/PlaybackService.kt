@@ -14,11 +14,13 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -27,26 +29,28 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.talewind_core.AbsException
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.Chapter
+import uniffi.talewind_core.ServerException
 import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.chapterAt
 import uniffi.talewind_core.sleepTimerTick
 import uniffi.talewind_core.smartRewind
-import java.io.IOException
+import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /**
  * Background playback with lock-screen, notification and Bluetooth controls via Media3.
  *
- * It also owns saving the place in the book, and sending it to Audiobookshelf, because it keeps
+ * It also owns saving the place in the book, and sending it to the server, because it keeps
  * running after the app's screen is closed.
  */
 class PlaybackService : MediaSessionService() {
@@ -57,6 +61,7 @@ class PlaybackService : MediaSessionService() {
 
     /** True while asking the server for a newer place: saving now would make the old one look newest. */
     private var catchingUp = false
+    private var sendingMove: Job? = null
     private lateinit var settings: Settings
     private var chapters: List<Chapter> = emptyList()
 
@@ -83,6 +88,7 @@ class PlaybackService : MediaSessionService() {
         talewind.unloadBook = ::unload
         session = MediaSession.Builder(this, BookPlayer(player, settings))
             .setCallback(Controls())
+            .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor()), dataSources())))
             .setCustomLayout(skipButtons(settings.now))
             .apply {
                 // Opens the app like its launcher icon does, so there's never a second copy of the screen.
@@ -117,19 +123,13 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** Files and http as usual, plus the sign-in token on requests to the Audiobookshelf server and only there. */
+    /** Files and http as usual, plus the sign-in and extra headers on requests to the servers and only there. */
     @OptIn(UnstableApi::class)
     private fun dataSources(): DataSource.Factory =
         ResolvingDataSource.Factory(DefaultDataSource.Factory(this, DefaultHttpDataSource.Factory().setUserAgent("Talewind"))) { spec ->
-            val client = talewind.absAccount.client.value
-            if (client == null || !client.ownsUrl(spec.uri.toString())) return@Factory spec
             // Runs on a loading thread for every connection, so a long book outlives its hourly tokens.
-            val token = try {
-                client.accessToken()
-            } catch (e: AbsException) {
-                throw IOException(e.message, e)
-            }
-            spec.withAdditionalHeaders(mapOf("Authorization" to "Bearer $token"))
+            val headers = talewind.servers.headersFor(spec.uri.toString())
+            if (headers.isEmpty()) spec else spec.withAdditionalHeaders(headers)
         }
 
     private fun readChapters() {
@@ -259,7 +259,7 @@ class PlaybackService : MediaSessionService() {
         scope.launch {
             val loaded = try {
                 talewind.loader.load(next.id)
-            } catch (e: AbsException) {
+            } catch (e: ServerException) {
                 null
             } catch (e: SignInNeeded) {
                 null
@@ -349,20 +349,35 @@ class PlaybackService : MediaSessionService() {
             // Another book took over: keep the place in the one that was playing.
             if (bookId != new.mediaItem?.bookId && !catchingUp && old.positionMs > 0) {
                 store(bookId, item.startSecs + old.positionMs / 1000.0, 0.0, send = true)
+            } else if (reason == Player.DISCONTINUITY_REASON_SEEK && !player.playWhenReady) {
+                keepPausedMove(bookId)
             }
+        }
+    }
+
+    /** Moving while paused has no later save to rely on. It's sent once the person has stopped moving. */
+    private fun keepPausedMove(bookId: Long) {
+        val saved = library.book(bookId)?.positionSecs ?: return
+        // A place that just came from the server is saved already, and mustn't count as a newer play here.
+        if (abs(player.bookPositionSecs - saved) < 1) return
+        savePlace(send = false)
+        sendingMove?.cancel()
+        sendingMove = scope.launch {
+            delay(SEND_MOVE_AFTER_MS)
+            if (!player.playWhenReady && player.currentMediaItem?.bookId == bookId) savePlace(send = true)
         }
     }
 
     /** After a longer pause the book may have been played on another device: go to that place. */
     private fun catchUp() {
-        val client = talewind.absAccount.client.value ?: return
         val bookId = player.currentMediaItem?.bookId ?: return
-        val before = library.book(bookId)?.takeIf { it.remoteItem != null } ?: return
+        val before = library.book(bookId) ?: return
+        val client = talewind.servers.clientFor(before) ?: return
         catchingUp = true
         scope.launch {
             val now = try {
                 withContext(Dispatchers.IO) { client.syncBook(library, bookId) }
-            } catch (e: AbsException) {
+            } catch (e: ServerException) {
                 null
             } finally {
                 catchingUp = false
@@ -379,12 +394,13 @@ class PlaybackService : MediaSessionService() {
 
     private fun store(bookId: Long, secs: Double, durationSecs: Double, send: Boolean) {
         library.savePosition(bookId, secs, durationSecs, System.currentTimeMillis() / 1000)
-        val client = talewind.absAccount.client.value
-        if (!send || client == null) return
+        if (!send) return
         val lib = library
+        val client = lib.book(bookId)?.let(talewind.servers::clientFor) ?: return
         talewind.backgroundScope.launch {
             // Unsent progress stays marked in the library and goes out with the next send or sync.
             runCatching { client.pushProgress(lib, bookId) }
+            talewind.libraryChanged()
         }
     }
 
@@ -405,6 +421,7 @@ class PlaybackService : MediaSessionService() {
     private companion object {
         const val SAVE_EVERY_MS = 10_000L
         const val SEND_EVERY_SAVES = 3
+        const val SEND_MOVE_AFTER_MS = 1_500L
         const val STALE_AFTER_MS = 30_000L
         const val FADE_SECS = 5
         const val BOOST_MILLIBELS = 600 // Twice the volume.

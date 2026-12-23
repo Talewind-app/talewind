@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -11,6 +12,8 @@ struct Fake {
     progress: HashMap<String, Value>,
     requests: Vec<String>,
     legacy: bool,
+    /// Turns away requests without a service token, as Cloudflare Access does.
+    gated: bool,
 }
 
 fn jwt(kind: &str, n: u32, exp: i64) -> String {
@@ -25,6 +28,9 @@ impl Fake {
     fn answer(&mut self, method: &str, path: &str, headers: &HashMap<String, String>, body: Value) -> (u16, Value) {
         self.requests.push(format!("{method} {path}"));
         let route = path.split('?').next().unwrap();
+        if self.gated && headers.get("cf-access-client-id").map(String::as_str) != Some("id.access") {
+            return (403, json!("Forbidden. You don't have permission to view this. Cloudflare Access"));
+        }
         match (method, route) {
             ("GET", "/status") => return (200, json!({ "isInit": true, "authMethods": ["local"] })),
             ("POST", "/login") => {
@@ -66,7 +72,7 @@ impl Fake {
             }
             ("GET", "/api/items/b1") => (200, json!({ "media": { "tracks": [
                 { "ino": "11", "startOffset": 0, "duration": 60.0 }, { "ino": "12", "startOffset": 60.0, "duration": 40.0 }],
-                "chapters": [{ "id": 0, "start": 0, "end": 30.5, "title": "One" }, { "id": 1, "start": 30.5, "end": 100, "title": "Two" }] } })),
+                "duration": 100.0, "chapters": [{ "start": 0, "title": "One" }, { "start": 30.5, "title": "" }] } })),
             ("GET", p) if p.starts_with("/api/me/progress/") => match self.progress.get(&p[17..]) {
                 Some(v) => (200, v.clone()),
                 None => (404, Value::Null),
@@ -117,38 +123,42 @@ fn serve(fake: Fake) -> (String, Arc<Mutex<Fake>>) {
 }
 
 #[derive(Default)]
-struct Saved(Mutex<Vec<AbsSession>>);
-impl AbsSessionStore for Saved {
-    fn save(&self, session: AbsSession) {
+struct Saved(Mutex<Vec<ServerSession>>);
+impl ServerSessionStore for Saved {
+    fn save(&self, session: ServerSession) {
         self.0.lock().unwrap().push(session);
     }
 }
 
-fn sign_in(fake: Fake) -> (AbsClient, Arc<Mutex<Fake>>, Arc<Saved>) {
+fn abs(url: String, user: &str, password: &str) -> Result<ServerSession> {
+    server_sign_in(ServerKind::Audiobookshelf, url, user.into(), password.into(), vec![], "device".into())
+}
+
+fn sign_in(fake: Fake) -> (ServerClient, Arc<Mutex<Fake>>, Arc<Saved>) {
     let (url, fake) = serve(fake);
-    let session = abs_sign_in(url, "reader".into(), "right".into()).ok().unwrap();
+    let session = abs(url, "reader", "right").ok().unwrap();
     let saved = Arc::new(Saved::default());
-    (AbsClient::new(session, saved.clone()), fake, saved)
+    (ServerClient::new(session, saved.clone()), fake, saved)
 }
 
 fn library_with_book() -> (Arc<BookLibrary>, i64) {
     let lib = Arc::new(BookLibrary::open(":memory:".into()).unwrap());
-    let id = lib.add_remote_book("b1".into(), "Dune".into(), None, 100.0).unwrap().id;
+    let id = lib.add_remote_book(ServerKind::Audiobookshelf, "b1".into(), "Dune".into(), None, 100.0).unwrap().id;
     (lib, id)
 }
 
 #[test]
 fn wrong_password_and_wrong_server() {
     let (url, _) = serve(Fake::default());
-    assert!(matches!(abs_sign_in(url.clone(), "reader".into(), "wrong".into()), Err(AbsError::BadCredentials)));
-    assert!(matches!(abs_sign_in(format!("{url}/elsewhere"), "reader".into(), "right".into()), Err(AbsError::NotAudiobookshelf)));
-    assert!(matches!(abs_sign_in("http://127.0.0.1:1".into(), "a".into(), "b".into()), Err(AbsError::Unreachable { .. })));
+    assert!(matches!(abs(url.clone(), "reader", "wrong"), Err(ServerError::BadCredentials)));
+    assert!(matches!(abs(format!("{url}/elsewhere"), "reader", "right"), Err(ServerError::WrongServer { .. })));
+    assert!(matches!(abs("http://127.0.0.1:1".into(), "a", "b"), Err(ServerError::Unreachable { .. })));
 }
 
 #[test]
 fn browses_and_finds_the_files() {
     let (c, _, _) = sign_in(Fake::default());
-    assert_eq!(c.libraries().unwrap(), vec![AbsLibrary { id: "l1".into(), name: "Books".into() }]);
+    assert_eq!(c.libraries().unwrap(), vec![ServerLibrary { id: "l1".into(), name: "Books".into() }]);
     let page = c.items("l1".into(), 0, 2).unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].author.as_deref(), Some("Frank Herbert"));
@@ -156,16 +166,13 @@ fn browses_and_finds_the_files() {
     assert!(!c.items("l1".into(), 1, 2).unwrap().has_more);
     assert_eq!(c.search("l1".into(), "a+b &c".into()).unwrap()[0].author.as_deref(), Some("A, B"));
 
-    let chapters = c.chapters("b1".into()).unwrap();
-    assert_eq!(chapters[1], Chapter { title: "Two".into(), start: 30.5, duration: 69.5 });
     let tracks = c.tracks("b1".into()).unwrap();
     assert!(tracks[1].url.ends_with("/api/items/b1/file/12"));
-    assert!(c.owns_url(tracks[1].url.clone()));
-    assert!(!c.owns_url(format!("{}.evil.example/x", c.server_url())));
-    assert_eq!(track_at(&tracks, 59.0), TrackPosition { index: 0, offset_secs: 59.0 });
-    assert_eq!(track_at(&tracks, 60.0), TrackPosition { index: 1, offset_secs: 0.0 });
-    assert_eq!(track_at(&tracks, 500.0), TrackPosition { index: 1, offset_secs: 40.0 });
-    assert!(matches!(c.tracks("gone".into()), Err(AbsError::NotFound)));
+    assert_eq!(c.request_headers(tracks[1].url.clone()).unwrap().len(), 1);
+    assert!(c.request_headers(format!("{}.evil.example/x", c.server_url())).unwrap().is_empty());
+    let chapters = c.chapters("b1".into()).unwrap();
+    assert_eq!((chapters[0].duration, chapters[1].title.as_str(), chapters[1].duration), (30.5, "Chapter 2", 69.5));
+    assert!(matches!(c.tracks("gone".into()), Err(ServerError::NotFound)));
 }
 
 #[test]
@@ -184,20 +191,20 @@ fn refreshes_a_rejected_token_once_for_all_requests() {
 fn refreshes_before_expiry_and_reports_a_dead_session() {
     let (c, _, saved) = sign_in(Fake::default());
     c.session.lock().unwrap().access_token = jwt("access", 0, now_secs() + 30);
-    assert!(c.access_token().unwrap().ends_with("access1"));
+    assert!(c.fresh_session().ok().unwrap().access_token.ends_with("access1"));
     assert_eq!(saved.0.lock().unwrap().len(), 1);
     {
         let mut s = c.session.lock().unwrap();
         s.access_token = "revoked".into();
         s.refresh_token = Some("spent".into());
     }
-    assert!(matches!(c.libraries(), Err(AbsError::SessionExpired)));
+    assert!(matches!(c.libraries(), Err(ServerError::SessionExpired { .. })));
 }
 
 #[test]
 fn older_servers_use_their_permanent_token() {
     let (c, _, _) = sign_in(Fake { legacy: true, ..Default::default() });
-    assert_eq!(c.access_token().unwrap(), "permanent");
+    assert_eq!(c.fresh_session().ok().unwrap().access_token, "permanent");
     assert_eq!(c.libraries().unwrap().len(), 1);
 }
 
@@ -262,4 +269,59 @@ fn addresses() {
     for bad in ["", "ftp://x", "http://", "https://user@host", "two words"] {
         assert!(normalize_address(bad).is_err(), "{bad}");
     }
+}
+
+fn header(name: &str, value: &str) -> ServerHeader {
+    ServerHeader { name: name.into(), value: value.into() }
+}
+
+#[test]
+fn passes_cloudflare_access_with_its_headers() {
+    let (url, _) = serve(Fake { gated: true, ..Default::default() });
+    assert!(matches!(abs(url.clone(), "reader", "right"), Err(ServerError::CloudflareAccess)));
+    let headers = vec![header(" CF-Access-Client-Id ", "id.access"), header("", ""), header("CF-Access-Client-Secret", "s")];
+    let session = server_sign_in(ServerKind::Audiobookshelf, url.clone(), "reader".into(), "right".into(), headers, "d".into()).ok().unwrap();
+    let saved = Arc::new(Saved::default());
+    let c = ServerClient::new(session, saved.clone());
+    c.libraries().unwrap();
+    let sent = c.request_headers(format!("{url}/x")).unwrap();
+    assert_eq!((sent["CF-Access-Client-Id"].as_str(), sent.len()), ("id.access", 3));
+    // Refreshing the token goes through the same gate.
+    c.session.lock().unwrap().access_token = "revoked".into();
+    c.libraries().unwrap();
+    c.set_headers(vec![]).unwrap();
+    assert!(saved.0.lock().unwrap().last().unwrap().headers.is_empty());
+    assert!(matches!(c.libraries(), Err(ServerError::CloudflareAccess)));
+}
+
+#[test]
+fn refuses_headers_that_cant_be_sent() {
+    for (n, v) in [("Authorization", "x"), ("bad name", "x"), ("X-Ok", ""), ("X-Ok", "a\nb"), ("", "x"), ("X-Plex-Token", "x")] {
+        assert!(matches!(clean_headers(vec![header(n, v)]), Err(ServerError::InvalidHeader { .. })), "{n}");
+    }
+    let last = clean_headers(vec![header("X-A", "1"), header("x-a", "2")]).ok().unwrap();
+    assert!(last.len() == 1 && last[0].value == "2");
+}
+
+#[test]
+fn follows_only_the_same_host() {
+    let f = |to| same_host_base("http://h.example/status", to, "/status");
+    assert_eq!(f("https://h.example/status").as_deref(), Some("https://h.example"));
+    assert_eq!(f("/abs/status").as_deref(), Some("http://h.example/abs"));
+    assert_eq!(f("https://login.example/status"), None);
+    assert_eq!(same_host_base("https://h.example/status", "http://h.example/status", "/status"), None);
+}
+
+#[test]
+fn plex_only_wins_when_clearly_later() {
+    let lib = BookLibrary::open(":memory:".into()).unwrap();
+    let id = lib.add_remote_book(ServerKind::Plex, "m:1".into(), "P".into(), None, 100.0).unwrap().id;
+    lib.save_position(id, 10.0, 100.0, 1000).unwrap();
+    let at = |secs: i64| Some(RemoteProgress { position_secs: 5.0, finished: false, updated_ms: secs * 1000 });
+    let pending = lib.book(id).unwrap().unwrap();
+    assert_eq!(decide(&pending, at(1010)), SyncAction::Push);
+    assert!(matches!(decide(&pending, at(2000)), SyncAction::Pull(_)));
+    lib.mark_synced(&pending, 1001).unwrap();
+    let settled = lib.book(id).unwrap().unwrap();
+    assert_eq!(decide(&settled, at(1002)), SyncAction::Nothing);
 }
