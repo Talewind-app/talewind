@@ -178,6 +178,28 @@ impl BookLibrary {
         Ok(book)
     }
 
+    /// Makes the books that consist of these files cloud books, keeping everything about them. Talewind
+    /// used to add books from cloud folders like those on the phone, and streamed them.
+    pub fn move_to_cloud(&self, uris: Vec<String>) -> Result<(), LibraryError> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let all: HashSet<&str> = uris.iter().map(String::as_str).collect();
+        for uri in &uris {
+            let ids = tx
+                .prepare("SELECT id FROM books WHERE uri = ?1 UNION SELECT book_id FROM book_files WHERE uri = ?1")?
+                .query_map([uri], |r| r.get(0))?
+                .collect::<Result<Vec<i64>, _>>()?;
+            for id in ids {
+                let Some(book) = get_book(&tx, id)?.filter(|b| !b.cloud) else { continue };
+                if files_of(&tx, &book)?.iter().all(|f| all.contains(f.uri.as_str())) {
+                    tx.execute("UPDATE books SET cloud = 1 WHERE id = ?1", [id])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Fills in what a cloud book's downloaded files say about it. A title or author the person gave
     /// it stays.
     pub fn set_cloud_details(&self, id: i64, title: Option<String>, author: Option<String>, files: &[AudioFile]) -> Result<(), LibraryError> {
@@ -308,6 +330,22 @@ mod tests {
         assert_eq!(l.book_within(vec!["content:1".into(), "content:3".into()]).unwrap(), None);
         assert_eq!(l.book_within(vec!["content:3".into()]).unwrap(), None);
         assert_eq!(l.known_files().unwrap(), ["content:1", "content:2", "volume:content:1"]);
+    }
+
+    #[test]
+    fn streamed_books_become_cloud_books() {
+        let l = BookLibrary::open(":memory:".into()).unwrap();
+        let one = l.add_book("Dune".into(), Some("Herbert".into()), "content:1".into(), 50.0).unwrap();
+        let two = l.add_volume("Emma".into(), None, &[file("2", 5.0), file("3", 7.0)], None).unwrap();
+        l.save_position(one.id, 9.0, 50.0, 1).unwrap();
+        // Part of the second book is elsewhere.
+        l.move_to_cloud(vec!["content:1".into(), "content:2".into()]).unwrap();
+        let b = l.book(one.id).unwrap().unwrap();
+        assert_eq!((b.cloud, b.position_secs, b.duration_secs, b.author.as_deref()), (true, 9.0, 50.0, Some("Herbert")));
+        assert!(!l.book(two.id).unwrap().unwrap().cloud);
+        l.move_to_cloud(vec!["content:2".into(), "content:3".into()]).unwrap();
+        assert!(l.book(two.id).unwrap().unwrap().cloud);
+        assert_eq!(l.chapters(two.id).unwrap().len(), 2);
     }
 
     #[test]
