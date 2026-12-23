@@ -9,6 +9,7 @@ import android.content.res.AssetFileDescriptor
 import android.net.Uri
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import android.os.Process
 import android.provider.DocumentsContract.Document
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
@@ -16,11 +17,13 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,6 +36,7 @@ import uniffi.talewind_core.ServerException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.concurrent.Executors
 
 /** Downloads the waiting books one after another, in the background and with the app closed. */
 class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -43,7 +47,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     private class GiveUp(message: String) : Exception(message)
 
     override suspend fun doWork(): Result = oneAtATime.withLock {
-        withContext(Dispatchers.IO) {
+        withContext(quietly) {
             while (true) {
                 val id = downloads.next() ?: break
                 val book = app.library.book(id)
@@ -189,8 +193,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val part = File(file.path + ".part")
         val signal = CancellationSignal()
         var input: AssetFileDescriptor? = null
-        // Opening and reading block, so stopping the download has to pull the file out from under them.
-        val stop = launch { try { awaitCancellation() } finally { signal.cancel(); runCatching { input?.close() } } }
+        // Opening and reading block, so stopping the download has to pull the file out from under them, on another thread.
+        val stop = launch(Dispatchers.IO) { try { awaitCancellation() } finally { signal.cancel(); runCatching { input?.close() } } }
         try {
             inProvider {
                 val source = app.contentResolver.openAssetFileDescriptor(uri, "r", signal) ?: throw IOException("No answer")
@@ -201,6 +205,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         val buffer = ByteArray(128 * 1024)
                         while (true) {
                             currentCoroutineContext().ensureActive()
+                            giveWay(buffer.size)
                             val n = from.read(buffer)
                             if (n < 0) break
                             out.write(buffer, 0, n)
@@ -235,7 +240,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
         val call = app.http.newCall(request.build())
         // Reading blocks, so stopping the download has to close the connection under it.
-        val stop = launch { try { awaitCancellation() } finally { call.cancel() } }
+        // On another thread, since this one is the one that's blocked.
+        val stop = launch(Dispatchers.IO) { try { awaitCancellation() } finally { call.cancel() } }
         try {
             call.execute().use { response ->
                 if (response.code == 416) {
@@ -260,6 +266,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     val buffer = ByteArray(128 * 1024)
                     while (true) {
                         currentCoroutineContext().ensureActive()
+                        giveWay(buffer.size)
                         val n = input.read(buffer)
                         if (n < 0) break
                         out.write(buffer, 0, n)
@@ -280,11 +287,17 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
     }
 
+    /** Waits as long as the player needs before the next [bytes] are read. */
+    private suspend fun giveWay(bytes: Int) {
+        if (downloads.pace.value == DownloadPace.HOLD) downloads.pace.first { it != DownloadPace.HOLD }
+        if (downloads.pace.value == DownloadPace.GENTLE) delay(bytes * 1000L / GENTLE_BYTES_PER_SEC)
+    }
+
     private var shownAt = 0L
 
     private fun progress(book: Book, fraction: Float) {
         val now = System.currentTimeMillis()
-        if (now - shownAt < 1000 || !downloads.isWanted(book.id)) return
+        if (now - shownAt < 2000 || !downloads.isWanted(book.id)) return
         shownAt = now
         downloads.set(book.id, DownloadState.Running(fraction))
         // Without permission for notifications the library still shows it.
@@ -314,10 +327,19 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     }
 
     private companion object {
+        /** One thread that lets everything else go first, above all the player's. */
+        val quietly = Executors.newSingleThreadExecutor { work ->
+            Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                work.run()
+            }, "downloads")
+        }.asCoroutineDispatcher()
+
         /** A replaced worker can still be stopping when the next one starts. */
         val oneAtATime = Mutex()
         const val CHANNEL = "downloads"
         const val NOTIFICATION = 4001
+        const val GENTLE_BYTES_PER_SEC = 1024 * 1024
         const val CLOUD_RETRIES = 3
         const val ROOM_LEFT = 200L * 1024 * 1024
     }
