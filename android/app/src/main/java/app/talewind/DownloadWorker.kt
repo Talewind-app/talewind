@@ -205,6 +205,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         while (true) {
             // Counted before it starts, so being stopped by Android halfway counts too.
             val tries = downloads.tries(book.id) + 1
+            // Not with the file open: pCloud closes every file 15 seconds after it was opened.
+            if (downloads.pace.value == DownloadPace.HOLD) downloads.pace.first { it != DownloadPace.HOLD }
             if (tries > MAX_TRIES) throw GiveUp(brokeOff(File(file.path + ".part"), size, null))
             downloads.setTries(book.id, tries)
             try {
@@ -213,10 +215,12 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 return
             } catch (e: IOException) {
                 Log.w("Talewind", "Cloud file broke off", e)
-                if (downloads.tries(book.id) >= MAX_TRIES) throw GiveUp(brokeOff(File(file.path + ".part"), size, e))
+                val fruitless = downloads.tries(book.id)
+                if (fruitless == 0) continue
+                if (fruitless >= MAX_TRIES) throw GiveUp(brokeOff(File(file.path + ".part"), size, e))
                 if (downloads.isWanted(book.id)) downloads.set(book.id, DownloadState.Retrying)
                 // Cloud apps that were asleep refuse at first, while they connect.
-                delay(WAIT_MS * tries * tries)
+                delay(WAIT_MS * fruitless * fruitless)
             }
         }
     }
@@ -286,10 +290,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         false
     }
 
-    /** Tells one version of a file from another; null if the app that has it doesn't say when it changed. */
+    /** Tells one version of a file from another, as well as the app that has it can; null if it doesn't know the size. */
     private fun versionOf(uri: Uri): String? =
         app.contentResolver.query(uri, arrayOf(Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED), null, null, null)?.use {
-            if (!it.moveToFirst() || it.isNull(0) || it.isNull(1)) null else "${it.getLong(0)}/${it.getLong(1)}"
+            if (!it.moveToFirst() || it.isNull(0)) null else "${it.getLong(0)}/${it.getString(1)}"
         }
 
     private suspend fun fetch(url: String, file: File, onProgress: (Double) -> Unit) = coroutineScope {
