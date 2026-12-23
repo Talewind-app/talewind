@@ -90,6 +90,8 @@ CREATE TABLE IF NOT EXISTS bookmarks (
   note TEXT
 );
 PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
 ";
 
 pub(crate) fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<Book> {

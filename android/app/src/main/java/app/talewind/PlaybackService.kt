@@ -35,13 +35,11 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerException
@@ -422,18 +420,19 @@ class PlaybackService : MediaSessionService() {
     private fun catchUp() {
         val bookId = player.currentMediaItem?.bookId ?: return
         val before = library.book(bookId) ?: return
-        val client = talewind.servers.clientFor(before) ?: return
+        if (talewind.servers.clientFor(before) == null) return
         catchingUp = true
         scope.launch {
             val now = try {
-                withContext(Dispatchers.IO) { client.syncBook(library, bookId) }
-            } catch (e: ServerException) {
-                null
+                talewind.loader.settled(before)
             } finally {
                 catchingUp = false
             }
-            if (now == null || now.finished || player.currentMediaItem?.bookId != bookId) return@launch
-            if (abs(now.positionSecs - before.positionSecs) > 2) player.seekToBookPosition(now.positionSecs)
+            if (player.currentMediaItem?.bookId != bookId) return@launch
+            val moved = now != null && !now.finished && abs(now.positionSecs - before.positionSecs) > 2
+            if (moved) player.seekToBookPosition(now.positionSecs)
+            // From here on this play is the latest, even if the server's answer still comes.
+            else savePlace(send = !player.playWhenReady)
         }
     }
 
