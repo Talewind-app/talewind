@@ -1,6 +1,8 @@
 package app.talewind
 
+import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -12,10 +14,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,7 +57,9 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             Toggle("Shorten pauses above 2.5×", p.shortenPauses, "Keeps the words clearer: at 3× they play at 2.5×, and shorter pauses make up the difference.") { v -> settings.update { it.copy(shortenPauses = v) } }
             Toggle("Play the next book", p.autoplay, "When a book ends, go on with the next one in the same folder.") { v -> settings.update { it.copy(autoplay = v) } }
             if (p.autoplay) Toggle("Include finished books", p.autoplayFinished) { v -> settings.update { it.copy(autoplayFinished = v) } }
-            Toggle("Restart the sleep timer", p.autoSleep, "Starts your last sleep timer again whenever you press play.") { v -> settings.update { it.copy(autoSleep = v) } }
+
+            Heading("Sleep timer")
+            SleepSettings(p, settings)
 
             Heading("Downloads")
             Toggle("Download server books you play", p.autoDownload, "Keeps the whole book on your phone, so it plays without a connection.") { v -> settings.update { it.copy(autoDownload = v) } }
@@ -92,6 +99,33 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
 }
 
 @Composable
+private fun SleepSettings(p: Prefs, settings: Settings) {
+    Toggle("Shake to start over", p.shakeResetsSleep, "Gives the timer its full time again. Up to 2 minutes after it stopped the book, a shake plays on.") { v -> settings.update { it.copy(shakeResetsSleep = v) } }
+    if (p.shakeResetsSleep) Choice("How hard to shake", p.shakeStrength, ShakeStrength.entries.map { it to it.label }) { v -> settings.update { it.copy(shakeStrength = v) } }
+    Toggle(
+        "Earbud press to start over", p.pressResetsSleep,
+        "In the last 30 seconds, or while the sound fades, one press starts the timer over instead of pausing. At other times, pause and play again.",
+    ) { v -> settings.update { it.copy(pressResetsSleep = v) } }
+    if (p.shakeResetsSleep || p.pressResetsSleep) Toggle("Vibrate when it starts over", p.sleepBuzz) { v -> settings.update { it.copy(sleepBuzz = v) } }
+    Choice("Fade out", p.sleepFadeSecs, listOf(0 to "Off", 5 to "5 seconds", 15 to "15 seconds", 30 to "30 seconds", 60 to "1 minute", 120 to "2 minutes")) { v -> settings.update { it.copy(sleepFadeSecs = v) } }
+    Toggle("Chime before it stops", p.sleepChime, "A soft sound when 30 seconds are left.") { v -> settings.update { it.copy(sleepChime = v) } }
+    Choice(
+        "Rewind when it stops", p.sleepRewindSecs, listOf(0 to "Off", 30 to "30 seconds", 60 to "1 minute", 120 to "2 minutes", 300 to "5 minutes", 600 to "10 minutes"),
+        "For what you missed while falling asleep. An end-of-chapter timer always leaves you at the next chapter.",
+    ) { v -> settings.update { it.copy(sleepRewindSecs = v) } }
+    Toggle("Start by itself", p.autoSleep, "Starts your last sleep timer again whenever you press play.") { v -> settings.update { it.copy(autoSleep = v) } }
+    if (p.autoSleep) {
+        Toggle("Only at certain hours", p.autoSleepHoursOn) { v -> settings.update { it.copy(autoSleepHoursOn = v) } }
+        if (p.autoSleepHoursOn) {
+            val format = DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(LocalContext.current)) "HH:mm" else "h a")
+            val hours = (0..23).map { it to LocalTime.of(it, 0).format(format) }
+            Choice("From", p.autoSleepFrom, hours) { v -> settings.update { it.copy(autoSleepFrom = v) } }
+            Choice("Until", p.autoSleepUntil, hours) { v -> settings.update { it.copy(autoSleepUntil = v) } }
+        }
+    }
+}
+
+@Composable
 private fun Heading(text: String) = Text(
     text,
     Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp).semantics { heading() },
@@ -118,7 +152,10 @@ private fun <T> Choice(title: String, value: T, options: List<Pair<T, String>>, 
         supportingContent = about?.let { { Text(it) } },
         trailingContent = {
             Text(options.firstOrNull { it.first == value }?.second ?: "$value")
-            DropdownMenu(open, onDismissRequest = { open = false }) {
+            // Long lists open at the choice that's set.
+            val row = with(LocalDensity.current) { 48.dp.roundToPx() }
+            val scroll = remember(open) { ScrollState((options.indexOfFirst { it.first == value } - 2).coerceAtLeast(0) * row) }
+            DropdownMenu(open, onDismissRequest = { open = false }, scrollState = scroll) {
                 options.forEach { (v, name) -> DropdownMenuItem(text = { Text(name) }, onClick = { open = false; onPick(v) }) }
             }
         },
