@@ -38,6 +38,9 @@ data class LibraryUi(
     val selectedBooks: List<Book> get() = shelf.books.filter { it.id in books }
     val selectedFolders: List<Folder> get() = shelf.folders.filter { it.id in folders }
     val selecting get() = books.isNotEmpty() || folders.isNotEmpty()
+    /** Everything on this level is on screen, so its order can be kept. */
+    val whole get() = query == null && filter == BookFilter.ALL
+    val canArrange get() = sort == SortBy.MANUAL && whole && !selecting
 }
 
 /** The library screen: folders, sorting, searching, importing and what can be done with a selection. */
@@ -97,9 +100,28 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
     fun filter(filter: BookFilter) { _ui.update { it.copy(filter = filter) }; load() }
 
     fun sort(by: SortBy) {
+        val s = _ui.value
+        // The first time, start from what's on screen.
+        if (by == SortBy.MANUAL && s.whole && !lib.isArranged(s.folder?.id)) keepOrder()
         settings.update { if (_ui.value.folder == null) it.copy(rootSort = by) else it.copy(folderSort = by) }
         load()
     }
+
+    /** Moves a book to where another one is, while it's being dragged. */
+    fun moveBook(id: Long, to: Long) = move { it.copy(books = it.books.moved({ b -> b.id }, id, to)) }
+    fun moveFolder(id: Long, to: Long) = move { it.copy(folders = it.folders.moved({ f -> f.id }, id, to)) }
+
+    private fun move(change: (Shelf) -> Shelf) {
+        if (!_ui.value.canArrange) return
+        _ui.update { it.copy(shelf = change(it.shelf)) }
+        // Right away: the library can be read again at any moment.
+        keepOrder()
+    }
+
+    private fun keepOrder() = _ui.value.run { lib.arrange(folder?.id, shelf.folders.map { it.id }, shelf.books.map { it.id }) }
+
+    /** Lets the car know once the drag is over. */
+    fun arranged() = changed()
 
     fun toggle(book: Book) = _ui.update { it.copy(books = if (book.id in it.books) it.books - book.id else it.books + book.id) }
     fun toggle(folder: Folder) = _ui.update { it.copy(folders = if (folder.id in it.folders) it.folders - folder.id else it.folders + folder.id) }
@@ -216,6 +238,11 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
         clearSelection()
         changed()
     }
+}
+
+private fun <T> List<T>.moved(id: (T) -> Long, from: Long, to: Long): List<T> {
+    val (i, j) = indexOfFirst { id(it) == from } to indexOfFirst { id(it) == to }
+    return if (i < 0 || j < 0) this else toMutableList().apply { add(j, removeAt(i)) }
 }
 
 /** It plays from the phone only after a download. */

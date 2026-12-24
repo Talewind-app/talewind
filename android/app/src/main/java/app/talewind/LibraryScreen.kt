@@ -12,7 +12,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,9 +29,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -37,6 +43,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.delay
+import sh.calvin.reorderable.ReorderableCollectionItemScope
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyGridState
+import sh.calvin.reorderable.rememberReorderableLazyListState
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.BookFilter
 import uniffi.talewind_core.Folder
@@ -44,7 +54,7 @@ import uniffi.talewind_core.SortBy
 
 private val sortNames = listOf(
     SortBy.RECENT to "Most recent", SortBy.TITLE to "Title", SortBy.AUTHOR to "Author",
-    SortBy.ADDED to "Newest in library", SortBy.DURATION to "Longest",
+    SortBy.ADDED to "Newest in library", SortBy.DURATION to "Longest", SortBy.MANUAL to "My order",
 )
 private val filterNames = listOf(
     BookFilter.ALL to "All", BookFilter.IN_PROGRESS to "In progress", BookFilter.NOT_STARTED to "Not started", BookFilter.FINISHED to "Finished",
@@ -153,15 +163,31 @@ fun LibraryScreen(
                 val onFolder = { f: Folder -> if (ui.selecting) library.toggle(f) else library.openFolder(f) }
                 // Room to scroll the last row clear of the + button.
                 val room = PaddingValues(bottom = 88.dp)
+                val folderItem = @Composable { f: Folder, handle: Handle? -> FolderItem(f, inside(f), prefs.grid, f.id in ui.folders, { onFolder(f) }, { library.toggle(f) }, handle) }
+                val bookItem = @Composable { b: Book, handle: Handle? -> BookItem(b, b.id == current, prefs.grid, b.id in ui.books, { onBook(b) }, { library.toggle(b) }, handle) }
+                val folders = ui.shelf.folders
+                val books = ui.shelf.books
                 if (prefs.grid) {
-                    LazyVerticalGrid(GridCells.Adaptive(150.dp), contentPadding = room, modifier = Modifier.fillMaxSize()) {
-                        items(ui.shelf.folders, key = { "f${it.id}" }) { FolderItem(it, inside(it), true, it.id in ui.folders, { onFolder(it) }, { library.toggle(it) }) }
-                        items(ui.shelf.books, key = { "b${it.id}" }) { BookItem(it, it.id == current, true, it.id in ui.books, { onBook(it) }, { library.toggle(it) }) }
+                    val state = rememberLazyGridState()
+                    val drag = rememberReorderableLazyGridState(state) { from, to -> library.dragged(from.key, to.key) }
+                    LazyVerticalGrid(GridCells.Adaptive(150.dp), state = state, contentPadding = room, modifier = Modifier.fillMaxSize()) {
+                        items(folders, key = { "f${it.id}" }) { f ->
+                            ReorderableItem(drag, "f${f.id}", enabled = ui.canArrange) { folderItem(f, if (ui.canArrange) ({ FolderHandle(f, folders, library) }) else null) }
+                        }
+                        items(books, key = { "b${it.id}" }) { b ->
+                            ReorderableItem(drag, "b${b.id}", enabled = ui.canArrange) { bookItem(b, if (ui.canArrange) ({ BookHandle(b, books, library) }) else null) }
+                        }
                     }
                 } else {
-                    LazyColumn(contentPadding = room, modifier = Modifier.fillMaxSize()) {
-                        items(ui.shelf.folders, key = { "f${it.id}" }) { FolderItem(it, inside(it), false, it.id in ui.folders, { onFolder(it) }, { library.toggle(it) }) }
-                        items(ui.shelf.books, key = { "b${it.id}" }) { BookItem(it, it.id == current, false, it.id in ui.books, { onBook(it) }, { library.toggle(it) }) }
+                    val state = rememberLazyListState()
+                    val drag = rememberReorderableLazyListState(state) { from, to -> library.dragged(from.key, to.key) }
+                    LazyColumn(state = state, contentPadding = room, modifier = Modifier.fillMaxSize()) {
+                        items(folders, key = { "f${it.id}" }) { f ->
+                            ReorderableItem(drag, "f${f.id}", enabled = ui.canArrange) { folderItem(f, if (ui.canArrange) ({ FolderHandle(f, folders, library) }) else null) }
+                        }
+                        items(books, key = { "b${it.id}" }) { b ->
+                            ReorderableItem(drag, "b${b.id}", enabled = ui.canArrange) { bookItem(b, if (ui.canArrange) ({ BookHandle(b, books, library) }) else null) }
+                        }
                     }
                 }
             }
@@ -358,10 +384,45 @@ fun TextDialog(
     )
 }
 
+private typealias Handle = @Composable () -> Unit
+
+/** Folders stay above books, so each only trades places with its own kind. */
+private fun LibraryViewModel.dragged(from: Any, to: Any) {
+    val (a, b) = from as? String to to as? String
+    if (a == null || b == null || a[0] != b[0]) return
+    val (id, place) = a.drop(1).toLong() to b.drop(1).toLong()
+    if (a[0] == 'f') moveFolder(id, place) else moveBook(id, place)
+}
+
 @Composable
-private fun FolderItem(f: Folder, playing: String?, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun ReorderableCollectionItemScope.FolderHandle(f: Folder, all: List<Folder>, library: LibraryViewModel) =
+    DragHandle(f.name, all.map { it.id }, f.id, library::moveFolder, library::arranged)
+
+@Composable
+private fun ReorderableCollectionItemScope.BookHandle(b: Book, all: List<Book>, library: LibraryViewModel) =
+    DragHandle(b.title, all.map { it.id }, b.id, library::moveBook, library::arranged)
+
+/** Screen readers can't drag, so they get the two moves as actions. */
+@Composable
+private fun ReorderableCollectionItemScope.DragHandle(name: String, all: List<Long>, id: Long, move: (Long, Long) -> Unit, onDone: () -> Unit) {
+    val touch = LocalHapticFeedback.current
+    val at = all.indexOf(id)
+    fun step(label: String, to: Long?) = to?.let { CustomAccessibilityAction(label) { move(id, it); onDone(); true } }
+    Box(
+        Modifier.size(48.dp)
+            .draggableHandle(onDragStarted = { touch.performHapticFeedback(HapticFeedbackType.LongPress) }, onDragStopped = onDone)
+            .semantics {
+                contentDescription = "Drag to move $name"
+                customActions = listOfNotNull(step("Move up", all.getOrNull(at - 1)), step("Move down", all.getOrNull(at + 1)))
+            },
+        contentAlignment = Alignment.Center,
+    ) { Icon(Icons.Default.DragHandle, contentDescription = null) }
+}
+
+@Composable
+private fun FolderItem(f: Folder, playing: String?, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, handle: Handle?) {
     val count = if (f.bookCount == 1u) "1 book" else "${f.bookCount} books"
-    LibraryItem(f.name, listOfNotNull(count, playing?.let { "in the player: $it" }).joinToString(" · "), f.progress.toFloat(), false, grid, selected, onClick, onLongClick) { m ->
+    LibraryItem(f.name, listOfNotNull(count, playing?.let { "in the player: $it" }).joinToString(" · "), f.progress.toFloat(), false, grid, selected, onClick, onLongClick, handle) { m ->
         Box(m.background(MaterialTheme.colorScheme.secondaryContainer), contentAlignment = Alignment.Center) {
             Icon(Icons.Default.Folder, "Folder", tint = MaterialTheme.colorScheme.onSecondaryContainer)
         }
@@ -369,9 +430,9 @@ private fun FolderItem(f: Folder, playing: String?, grid: Boolean, selected: Boo
 }
 
 @Composable
-private fun BookItem(b: Book, playing: Boolean, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun BookItem(b: Book, playing: Boolean, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, handle: Handle?) {
     val left = if (b.finished) "Finished" else if (b.positionSecs >= 1) "${duration(b.durationSecs - b.positionSecs)} left" else duration(b.durationSecs)
-    LibraryItem(b.title, listOfNotNull("In the player".takeIf { playing }, b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b), downloadText(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick) { m -> Cover(b, m) }
+    LibraryItem(b.title, listOfNotNull("In the player".takeIf { playing }, b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b), downloadText(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick, handle) { m -> Cover(b, m) }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -385,6 +446,7 @@ private fun LibraryItem(
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    handle: Handle?,
     cover: @Composable (Modifier) -> Unit,
 ) {
     val color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface
@@ -401,7 +463,10 @@ private fun LibraryItem(
     }
     if (grid) {
         Column(Modifier.padding(6.dp).clip(RoundedCornerShape(10.dp)).background(color).then(touch).padding(6.dp)) {
-            cover(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
+            Box {
+                cover(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(8.dp)))
+                handle?.let { Box(Modifier.align(Alignment.TopEnd).background(color.copy(alpha = 0.8f), RoundedCornerShape(bottomStart = 8.dp))) { it() } }
+            }
             Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
             Text(details, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             bar()
@@ -418,7 +483,7 @@ private fun LibraryItem(
                     bar()
                 }
             },
-            trailingContent = if (selected) ({ Icon(Icons.Default.CheckCircle, contentDescription = null) }) else null,
+            trailingContent = if (selected) ({ Icon(Icons.Default.CheckCircle, contentDescription = null) }) else handle,
         )
     }
 }
