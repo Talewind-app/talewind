@@ -15,6 +15,9 @@ import okhttp3.OkHttpClient
 import uniffi.talewind_core.BookLibrary
 import uniffi.talewind_core.SleepTimer
 
+/** Where a book is, and how fast it really goes when that's known: shortened pauses don't always reach the chosen speed. */
+class Playing(val bookId: Long?, val positionSecs: Double, val realSpeed: Float?)
+
 class TalewindApp : Application(), SingletonImageLoader.Factory {
     lateinit var library: BookLibrary
         private set
@@ -40,6 +43,9 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
 
     /** The sleep timer. The player service counts it down, so it works with the screen closed. */
     val sleep = MutableStateFlow<SleepTimer>(SleepTimer.Off)
+
+    /** What's in the player right now. Set by the player service while it runs. */
+    var playing: (() -> Playing)? = null
 
     /** Takes a book out of the player, if it's in it. Set by the player service while it runs. */
     var unloadBook: ((Long) -> Unit)? = null

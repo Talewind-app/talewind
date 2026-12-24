@@ -9,6 +9,7 @@ pub mod linked;
 pub mod servers;
 pub mod shelves;
 pub mod sleep_timer;
+pub mod stretch;
 
 /// A chapter within a book, in seconds.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

@@ -49,6 +49,7 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             Heading("Playback")
             Toggle("One speed for all books", p.globalSpeedOn, onChange = player::globalSpeedChanged)
             Toggle("Boost volume", p.boostVolume, "Doubles the volume. Take care of your hearing.") { v -> settings.update { it.copy(boostVolume = v) } }
+            Toggle("Shorten pauses above 2.5×", p.shortenPauses, "Keeps the words clearer: at 3× they play at 2.5×, and shorter pauses make up the difference.") { v -> settings.update { it.copy(shortenPauses = v) } }
             Toggle("Play the next book", p.autoplay, "When a book ends, go on with the next one in the same folder.") { v -> settings.update { it.copy(autoplay = v) } }
             if (p.autoplay) Toggle("Include finished books", p.autoplayFinished) { v -> settings.update { it.copy(autoplayFinished = v) } }
             Toggle("Restart the sleep timer", p.autoSleep, "Starts your last sleep timer again whenever you press play.") { v -> settings.update { it.copy(autoSleep = v) } }

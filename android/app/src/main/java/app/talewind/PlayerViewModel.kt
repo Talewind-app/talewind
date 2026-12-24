@@ -44,6 +44,8 @@ data class PlayerUi(
     val positionSecs: Double = 0.0,
     val durationSecs: Double = 0.0,
     val speed: Float = 1f,
+    /** How fast the book has really been going lately, for the time left. */
+    val realSpeed: Float = 1f,
     val sleep: SleepTimer = SleepTimer.Off,
 )
 
@@ -318,10 +320,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun showPosition(c: Player) {
-        val at = c.bookPositionSecs
+    /** Straight from the player. The controller only guesses between updates, which is off while pauses are shortened. */
+    private fun playing() = getApplication<TalewindApp>().playing?.invoke()?.takeIf { it.bookId == _ui.value.book?.id }
+
+    private fun showPosition(c: Player, at: Double = c.bookPositionSecs) {
         _ui.value = _ui.value.copy(
             positionSecs = at,
+            realSpeed = playing()?.realSpeed ?: _ui.value.speed,
             durationSecs = c.bookDurationSecs.takeIf { it > 0 } ?: _ui.value.durationSecs,
             chapter = chapterAt(_ui.value.chapters, at)?.toInt(),
         )
@@ -364,7 +369,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             delay(500)
             val c = controller ?: continue
             if (c.currentMediaItem?.bookId != _ui.value.book?.id) continue
-            showPosition(c)
+            showPosition(c, playing()?.positionSecs ?: c.bookPositionSecs)
             // The service saves the place, so the progress bars in the list follow from the library.
             if (c.isPlaying && ++n % 20 == 0) refresh()
         }

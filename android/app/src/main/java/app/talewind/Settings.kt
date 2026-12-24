@@ -21,6 +21,8 @@ data class Prefs(
     val globalSpeedOn: Boolean = false,
     val globalSpeed: Float = 1f,
     val boostVolume: Boolean = false,
+    /** Above 2.5×, play the words slower and shorten the pauses to make up for it. */
+    val shortenPauses: Boolean = true,
     val autoplay: Boolean = false,
     val autoplayFinished: Boolean = true,
     /** Start the last sleep timer again whenever playback resumes. */
@@ -60,7 +62,7 @@ class Settings(context: Context) {
             .putInt("skipBack", p.skipBackSecs).putInt("skipForward", p.skipForwardSecs)
             .putInt("smartRewind", p.smartRewindSecs)
             .putBoolean("globalSpeedOn", p.globalSpeedOn).putFloat("globalSpeed", p.globalSpeed)
-            .putBoolean("boost", p.boostVolume)
+            .putBoolean("boost", p.boostVolume).putBoolean("shortenPauses", p.shortenPauses)
             .putBoolean("autoplay", p.autoplay).putBoolean("autoplayFinished", p.autoplayFinished)
             .putBoolean("autoSleep", p.autoSleep).putInt("lastSleep", p.lastSleep)
             .putBoolean("chapterContext", p.chapterContext).putBoolean("remainingTime", p.remainingTime)
@@ -81,6 +83,7 @@ class Settings(context: Context) {
             globalSpeedOn = store.getBoolean("globalSpeedOn", d.globalSpeedOn),
             globalSpeed = store.getFloat("globalSpeed", d.globalSpeed),
             boostVolume = store.getBoolean("boost", d.boostVolume),
+            shortenPauses = store.getBoolean("shortenPauses", d.shortenPauses),
             autoplay = store.getBoolean("autoplay", d.autoplay),
             autoplayFinished = store.getBoolean("autoplayFinished", d.autoplayFinished),
             autoSleep = store.getBoolean("autoSleep", d.autoSleep),

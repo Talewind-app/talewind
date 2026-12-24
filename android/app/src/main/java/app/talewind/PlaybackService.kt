@@ -71,12 +71,13 @@ class PlaybackService : MediaSessionService() {
     /** Where the end-of-chapter timer stops, in whole-book time. Null until it's worked out. */
     private var sleepAt: Double? = null
     private var boost: LoudnessEnhancer? = null
+    private val speechSpeed = SpeechSpeed()
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         settings = talewind.settings
-        player = ExoPlayer.Builder(this, SteadySound(this))
+        player = ExoPlayer.Builder(this, SteadySound(this, speechSpeed))
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources()))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
@@ -92,6 +93,7 @@ class PlaybackService : MediaSessionService() {
         })
         attachBoost(player.audioSessionId)
         talewind.unloadBook = ::unload
+        talewind.playing = { Playing(player.currentMediaItem?.bookId, player.bookPositionSecs, speechSpeed.realSpeed) }
         session = MediaSession.Builder(this, BookPlayer(player, settings))
             .setCallback(Controls())
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor()), dataSources())))
@@ -107,6 +109,7 @@ class PlaybackService : MediaSessionService() {
             settings.prefs.collect {
                 session?.setCustomLayout(skipButtons(it))
                 runCatching { boost?.enabled = it.boostVolume }
+                player.skipSilenceEnabled = it.shortenPauses
             }
         }
         scope.launch { sleepLoop() }
@@ -171,13 +174,14 @@ class PlaybackService : MediaSessionService() {
         )
     }
 
-    /** Keeps a second or more of sound ready, so a busy phone doesn't make it stutter. */
+    /** Clear at high speeds, and with a second or more of sound ready, so a busy phone doesn't make it stutter. */
     @OptIn(UnstableApi::class)
-    private class SteadySound(context: Context) : DefaultRenderersFactory(context) {
+    private class SteadySound(context: Context, private val speechSpeed: SpeechSpeed) : DefaultRenderersFactory(context) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
             DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessorChain(speechSpeed)
                 .setAudioTrackBufferSizeProvider(
                     DefaultAudioTrackBufferSizeProvider.Builder().setMinPcmBufferDurationUs(1_000_000).setMaxPcmBufferDurationUs(2_000_000).build(),
                 )
@@ -326,7 +330,8 @@ class PlaybackService : MediaSessionService() {
             var wait = 1000L
             if (talewind.sleep.value == SleepTimer.EndOfChapter && player.isPlaying) {
                 val at = sleepAt ?: chapterEnd().also { sleepAt = it }
-                wait = ((at - player.bookPositionSecs) / player.playbackParameters.speed * 1000).toLong().coerceIn(20, 500)
+                // Shortened pauses go by several times faster than the rest, and chapters often end in one.
+                wait = ((at - player.bookPositionSecs) / (player.playbackParameters.speed * 5) * 1000).toLong().coerceIn(20, 500)
             }
             delay(wait)
             val timer = talewind.sleep.value
@@ -460,6 +465,7 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         talewind.sleep.value = SleepTimer.Off
         talewind.unloadBook = null
+        talewind.playing = null
         talewind.downloads.pace.value = DownloadPace.FULL
         boost?.release()
         session?.release()

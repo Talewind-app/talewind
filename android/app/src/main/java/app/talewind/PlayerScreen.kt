@@ -207,12 +207,12 @@ private fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs) {
     Row(Modifier.fillMaxWidth()) {
         Text(clock(at), style = MaterialTheme.typography.bodySmall)
         val middle = if (chapter != null) {
-            "Chapter ${ui.chapter + 1} of ${ui.chapters.size} · ${duration((ui.durationSecs - ui.positionSecs) / ui.speed)} left"
+            "Chapter ${ui.chapter + 1} of ${ui.chapters.size} · ${duration((ui.durationSecs - ui.positionSecs) / ui.realSpeed)} left"
         } else {
             "${(100 * at / length).toInt()}%"
         }
         Text(middle, Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
-        Text(if (prefs.remainingTime) "-${clock((length - at) / ui.speed)}" else clock(length), style = MaterialTheme.typography.bodySmall)
+        Text(if (prefs.remainingTime) "-${clock((length - at) / ui.realSpeed)}" else clock(length), style = MaterialTheme.typography.bodySmall)
     }
 }
 
