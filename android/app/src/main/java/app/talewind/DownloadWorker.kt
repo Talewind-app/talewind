@@ -412,6 +412,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         const val MAX_TRIES = 5
         const val WAIT_MS = 2000L
         const val FURTHER_BYTES = 1024 * 1024
-        const val ROOM_LEFT = 200L * 1024 * 1024
     }
 }
+
+internal const val ROOM_LEFT = 200L * 1024 * 1024

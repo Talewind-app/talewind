@@ -65,6 +65,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     /** The full player covers the screen. */
     val showPlayer = MutableStateFlow(false)
     private var controller: MediaController? = null
+
+    /** Asked for before the player was there. */
+    private var waiting: Book? = null
     private var opening: Job? = null
 
     /** A book is on its way to the player. */
@@ -113,6 +116,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     showPlaying()
                 }
             }
+            waiting?.let(::play)
+            waiting = null
             syncWithServers()
             tickLoop()
         }
@@ -228,7 +233,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
 
     fun play(book: Book) {
-        val c = controller ?: return
+        val c = controller
+        if (c == null) {
+            waiting = book
+            show(book)
+            return
+        }
         stopOpening()
         if (c.currentMediaItem?.bookId == book.id && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
             c.play()

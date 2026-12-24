@@ -122,6 +122,11 @@ fun LibraryScreen(
         bottomBar = { if (playing.book != null) PlayerBar(player, playing) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
+            val copying by LocalContext.current.talewind.opened.progress.collectAsState()
+            copying?.let {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+            }
             val adding = ui.importing ?: checking?.found
             if (adding != null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -357,10 +362,12 @@ private fun Question(ask: Ask, ui: LibraryUi, library: LibraryViewModel, onDone:
         Ask.Delete -> {
             val what = if (ui.folders.isNotEmpty()) "Remove from the library?" else if (ui.books.size == 1) "Remove “${ui.selectedBooks.firstOrNull()?.title}”?" else "Remove ${ui.books.size} books?"
             val filled = ui.selectedFolders.any { it.bookCount > 0u }
+            val opened = LocalContext.current.talewind.opened
+            val copies = remember { ui.selectedBooks.any { opened.isCopy(it) } || filled && opened.any }
             AlertDialog(
                 onDismissRequest = onDone,
                 title = { Text(what) },
-                text = { Text("Your place and bookmarks go too. The audio files stay where they are.") },
+                text = { Text("Your place and bookmarks go too. " + if (copies) "So do Talewind's own copies of files that other apps opened or shared. All other audio files stay where they are." else "The audio files stay where they are.") },
                 confirmButton = {
                     Row {
                         if (filled) TextButton(onClick = { library.deleteSelection(withContents = false); onDone() }) { Text("Folder only") }

@@ -18,7 +18,7 @@ Dropbox's own app doesn't share folders, so Talewind signs in to Dropbox itself 
 Talewind shows up in Android Auto by itself once it's installed from Google Play. A build from anywhere else is hidden until you allow it: in Android Auto's settings on the phone, tap *Version* ten times, open *Developer settings* from the menu, and turn on *Unknown sources*.
 
 ## Roadmap
-1. Local player: import (files, linked folders that pick up new books, cloud folders, multi-file books), folders, your own order, chapters, bookmarks, listening history, sleep timer, speed, autoplay. In.
+1. Local player: import (files, linked folders that pick up new books, cloud folders, files from other apps, multi-file books), folders, your own order, chapters, bookmarks, listening history, sleep timer, speed, autoplay. In.
 2. Servers: Audiobookshelf, Jellyfin and Plex (browse by title, author and series, stream, two-way progress, Cloudflare Access, background downloads) are in.
 3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too. Next: shake to resume, Wear OS.
 4. Optional cloud sync (own backend).
