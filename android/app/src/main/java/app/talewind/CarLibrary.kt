@@ -135,7 +135,7 @@ class CarLibrary(private val app: TalewindApp) {
     private fun place(book: Book, secs: Double, title: String, about: String, extras: Bundle) = MediaItem.Builder()
         .setMediaId("at:${book.id}:$secs")
         .setMediaMetadata(
-            MediaMetadata.Builder().setTitle(title).setSubtitle(about).setIsBrowsable(false).setIsPlayable(true)
+            MediaMetadata.Builder().setTitle(title).setDisplayTitle(title).setSubtitle(about).setIsBrowsable(false).setIsPlayable(true)
                 .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER).setExtras(extras).build(),
         )
         .build()
@@ -148,6 +148,7 @@ class CarLibrary(private val app: TalewindApp) {
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(b.title)
+                    .setDisplayTitle(b.title)
                     .setArtist(b.author)
                     .setSubtitle(listOfNotNull(b.author, "Not downloaded".takeIf { onlyInCloud }).joinToString(" · ").ifEmpty { null })
                     .setArtworkUri(CoverProvider.uriOf(app, b))
@@ -167,6 +168,7 @@ class CarLibrary(private val app: TalewindApp) {
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(title)
+                .setDisplayTitle(title) // Without it, cars leave the subtitle out.
                 .setSubtitle(about)
                 .setArtworkUri(icon?.let { drawable(it) })
                 .setIsBrowsable(true)
