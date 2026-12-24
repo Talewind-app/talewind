@@ -19,7 +19,13 @@ import uniffi.talewind_core.smartRewind
 import java.util.concurrent.ConcurrentHashMap
 
 /** A book ready for the player, with its chapters already in the library. */
-class LoadedBook(val book: Book, val items: List<MediaItem>, val startSecs: Double, val speed: Float)
+class LoadedBook(val book: Book, val items: List<MediaItem>, val startSecs: Double, val speed: Float) {
+    /** The file it starts in, and where in that file. */
+    val startIndex = items.indexOfLast { it.startSecs <= startSecs }.coerceAtLeast(0)
+    val startMs = ((startSecs - items[startIndex].startSecs) * 1000).toLong()
+
+    fun from(secs: Double) = LoadedBook(book, items, secs, speed)
+}
 
 /** The book can't play yet. The message is for the person. */
 sealed class NotReady(message: String) : Exception(message)
@@ -128,8 +134,7 @@ class BookLoader(private val context: Context) {
 
 /** Puts a loaded book in the player and plays it. */
 fun Player.open(loaded: LoadedBook) {
-    val index = loaded.items.indexOfLast { it.startSecs <= loaded.startSecs }.coerceAtLeast(0)
-    setMediaItems(loaded.items, index, ((loaded.startSecs - loaded.items[index].startSecs) * 1000).toLong())
+    setMediaItems(loaded.items, loaded.startIndex, loaded.startMs)
     setPlaybackSpeed(loaded.speed)
     prepare()
     play()

@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,7 +79,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { app.talewind.sleep.collect { _ui.value = _ui.value.copy(sleep = it) } }
         viewModelScope.launch { app.talewind.libraryChanges.collect { reread() } }
         // The last book waits in the player bar, ready to go on.
-        lib.books().firstOrNull { it.lastPlayedAt != null && !it.finished }?.let {
+        lib.lastBook()?.let {
             show(it)
             if (settings.now.openPlayerOnLaunch) showPlayer.value = true
         }
@@ -91,6 +93,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                         // The service moves on to the next book by itself.
                         val id = mediaItem?.bookId ?: return
                         if (id != _ui.value.book?.id) lib.book(id)?.let(::show)
+                    }
+
+                    /** The speed can change from a car's screen too. */
+                    override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
+                        if (c.currentMediaItem != null && c.currentMediaItem?.bookId == _ui.value.book?.id) _ui.value = _ui.value.copy(speed = parameters.speed)
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
@@ -292,16 +299,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun nextChapter() {
-        val next = _ui.value.chapters.getOrNull((_ui.value.chapter ?: return) + 1) ?: return
-        jumpTo(next.start + CHAPTER_LEAD_SECS)
+        nextChapterFrom(_ui.value.chapters, _ui.value.positionSecs)?.let(::jumpTo)
     }
 
     /** Back to the start of the chapter, or to the one before when it has only just started. */
     fun previousChapter() {
-        val i = _ui.value.chapter ?: return
-        val current = _ui.value.chapters[i]
-        val target = if (_ui.value.positionSecs - current.start > 3 || i == 0) current else _ui.value.chapters[i - 1]
-        jumpTo(target.start + CHAPTER_LEAD_SECS)
+        previousChapterFrom(_ui.value.chapters, _ui.value.positionSecs)?.let(::jumpTo)
     }
 
     /** Moves within the book. One that isn't loaded yet starts playing from there. */
@@ -334,8 +337,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSpeed(speed: Float) {
         controller?.setPlaybackSpeed(speed)
-        if (settings.now.globalSpeedOn) settings.update { it.copy(globalSpeed = speed) }
-        else _ui.value.book?.let { lib.setSpeed(it.id, speed) }
+        getApplication<TalewindApp>().saveSpeed(_ui.value.book?.id, speed)
         _ui.value = _ui.value.copy(speed = speed)
     }
 
@@ -356,6 +358,16 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             else -> SleepTimer.Countdown((choice * 60).toUInt())
         }
         if (choice != null) settings.update { it.copy(lastSleep = choice) }
+    }
+
+    /** Gives the timer its full time again. Whoever does that is awake, so it's the place to come back to. */
+    fun startSleepOver() {
+        getApplication<TalewindApp>().sleep.value = settings.now.lastTimer()
+        _ui.value.book?.let { lib.setAutoBookmark(it.id, _ui.value.positionSecs, BookmarkKind.SLEEP) }
+    }
+
+    fun addSleep(minutes: Int) = getApplication<TalewindApp>().sleep.update { now ->
+        if (now is SleepTimer.Countdown) SleepTimer.Countdown(now.remainingSecs + (minutes * 60).toUInt()) else now
     }
 
     fun addBookmark(): Bookmark? = _ui.value.book?.let { lib.addBookmark(it.id, _ui.value.positionSecs, null) }
@@ -380,8 +392,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
-        /** Exactly on the start, rounding can land in the chapter before. */
-        const val CHAPTER_LEAD_SECS = 0.01
         const val AUTO_PLAY_WITHIN_MS = 10 * 60_000L
     }
 }

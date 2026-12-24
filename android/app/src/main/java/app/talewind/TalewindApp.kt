@@ -41,6 +41,12 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
     /** The speed to play at: what was picked, within what's unlocked. The pick itself stays saved. */
     fun allowedSpeed(picked: Float) = if (supporter.value) picked else picked.coerceAtMost(Supporter.FREE_SPEED)
 
+    /** Keeps a speed the person picked: for this book, or for all of them. */
+    fun saveSpeed(bookId: Long?, speed: Float) {
+        if (settings.now.globalSpeedOn) settings.update { it.copy(globalSpeed = speed) }
+        else if (bookId != null) library.setSpeed(bookId, speed)
+    }
+
     /** The sleep timer. The player service counts it down, so it works with the screen closed. */
     val sleep = MutableStateFlow<SleepTimer>(SleepTimer.Off)
 

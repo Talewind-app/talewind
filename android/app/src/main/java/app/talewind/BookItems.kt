@@ -8,7 +8,9 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import uniffi.talewind_core.AudioFile
 import uniffi.talewind_core.Book
+import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerTrack
+import uniffi.talewind_core.chapterAt
 
 /**
  * A book in the player is a playlist with one entry per audio file. Each entry carries its book and
@@ -31,9 +33,12 @@ fun serverBookItems(book: Book, tracks: List<ServerTrack>, coverUrl: String?): L
     return tracks.map { bookItem(book, it.url, it.startSecs, total, coverUrl) }
 }
 
+/** The same for each file of the book, and the same as in [CarLibrary], so that cars can mark what's playing. */
+fun bookMediaId(bookId: Long) = "book:$bookId"
+
 private fun bookItem(book: Book, uri: String, startSecs: Double, totalSecs: Double, coverUrl: String?) = MediaItem.Builder()
     .setUri(uri)
-    .setMediaId("${book.id}:$startSecs")
+    .setMediaId(bookMediaId(book.id))
     .setMediaMetadata(
         MediaMetadata.Builder()
             .setTitle(book.title)
@@ -52,6 +57,20 @@ private fun bookItem(book: Book, uri: String, startSecs: Double, totalSecs: Doub
 
 val MediaItem.bookId: Long? get() = mediaMetadata.extras?.takeIf { it.containsKey(BOOK_ID) }?.getLong(BOOK_ID)
 val MediaItem.startSecs: Double get() = mediaMetadata.extras?.getDouble(START_SECS) ?: 0.0
+
+/** Exactly on the start, rounding can land in the chapter before. */
+const val CHAPTER_LEAD_SECS = 0.01
+
+/** Where the next chapter plays from, or null in the last one. */
+fun nextChapterFrom(chapters: List<Chapter>, at: Double): Double? =
+    chapterAt(chapters, at)?.let { chapters.getOrNull(it.toInt() + 1) }?.let { it.start + CHAPTER_LEAD_SECS }
+
+/** The start of the chapter, or of the one before when it has only just started. */
+fun previousChapterFrom(chapters: List<Chapter>, at: Double): Double? {
+    val i = chapterAt(chapters, at)?.toInt() ?: return null
+    val target = if (at - chapters[i].start > 3 || i == 0) chapters[i] else chapters[i - 1]
+    return target.start + CHAPTER_LEAD_SECS
+}
 
 /** Position in the whole book. */
 val Player.bookPositionSecs: Double

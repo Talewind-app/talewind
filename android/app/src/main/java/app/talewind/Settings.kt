@@ -12,6 +12,9 @@ enum class ColorChoice(val label: String, val hue: Float?) {
     Standard("Standard", null), Ocean("Ocean", 230f), Forest("Forest", 145f), Sunset("Sunset", 45f), Berry("Berry", 350f)
 }
 
+/** How hard to shake the phone, as the push the sensor must feel in m/s². */
+enum class ShakeStrength(val label: String, val push: Float) { Light("Light", 6f), Medium("Medium", 10f), Firm("Firm", 16f) }
+
 data class Prefs(
     val skipBackSecs: Int = 30,
     val skipForwardSecs: Int = 30,
@@ -27,6 +30,20 @@ data class Prefs(
     val autoplayFinished: Boolean = true,
     /** Start the last sleep timer again whenever playback resumes. */
     val autoSleep: Boolean = false,
+    /** Only between these hours of the day, which may go past midnight. */
+    val autoSleepHoursOn: Boolean = false,
+    val autoSleepFrom: Int = 21,
+    val autoSleepUntil: Int = 6,
+    /** Shaking the phone gives the sleep timer its full time again. */
+    val shakeResetsSleep: Boolean = true,
+    val shakeStrength: ShakeStrength = ShakeStrength.Medium,
+    /** So does a press on the headphones while the sound fades, or pausing and playing. */
+    val pressResetsSleep: Boolean = true,
+    val sleepFadeSecs: Int = 30,
+    val sleepChime: Boolean = false,
+    val sleepBuzz: Boolean = true,
+    /** How far to step back once a timed sleep timer has stopped the book. */
+    val sleepRewindSecs: Int = 0,
     /** Minutes, [END_OF_CHAPTER], or 0 when no timer was ever set. */
     val lastSleep: Int = 0,
     /** The player's slider and times cover the chapter instead of the whole book. */
@@ -65,6 +82,10 @@ class Settings(context: Context) {
             .putBoolean("boost", p.boostVolume).putBoolean("shortenPauses", p.shortenPauses)
             .putBoolean("autoplay", p.autoplay).putBoolean("autoplayFinished", p.autoplayFinished)
             .putBoolean("autoSleep", p.autoSleep).putInt("lastSleep", p.lastSleep)
+            .putBoolean("autoSleepHoursOn", p.autoSleepHoursOn).putInt("autoSleepFrom", p.autoSleepFrom).putInt("autoSleepUntil", p.autoSleepUntil)
+            .putBoolean("shakeResetsSleep", p.shakeResetsSleep).putString("shakeStrength", p.shakeStrength.name)
+            .putBoolean("pressResetsSleep", p.pressResetsSleep).putInt("sleepFade", p.sleepFadeSecs)
+            .putBoolean("sleepChime", p.sleepChime).putBoolean("sleepBuzz", p.sleepBuzz).putInt("sleepRewind", p.sleepRewindSecs)
             .putBoolean("chapterContext", p.chapterContext).putBoolean("remainingTime", p.remainingTime)
             .putBoolean("keepScreenOn", p.keepScreenOn).putBoolean("openPlayer", p.openPlayerOnLaunch)
             .putBoolean("autoDownload", p.autoDownload).putBoolean("wifiOnly", p.downloadOnWifiOnly)
@@ -88,6 +109,16 @@ class Settings(context: Context) {
             autoplayFinished = store.getBoolean("autoplayFinished", d.autoplayFinished),
             autoSleep = store.getBoolean("autoSleep", d.autoSleep),
             lastSleep = store.getInt("lastSleep", d.lastSleep),
+            autoSleepHoursOn = store.getBoolean("autoSleepHoursOn", d.autoSleepHoursOn),
+            autoSleepFrom = store.getInt("autoSleepFrom", d.autoSleepFrom),
+            autoSleepUntil = store.getInt("autoSleepUntil", d.autoSleepUntil),
+            shakeResetsSleep = store.getBoolean("shakeResetsSleep", d.shakeResetsSleep),
+            shakeStrength = ShakeStrength.entries.find { it.name == store.getString("shakeStrength", null) } ?: d.shakeStrength,
+            pressResetsSleep = store.getBoolean("pressResetsSleep", d.pressResetsSleep),
+            sleepFadeSecs = store.getInt("sleepFade", d.sleepFadeSecs),
+            sleepChime = store.getBoolean("sleepChime", d.sleepChime),
+            sleepBuzz = store.getBoolean("sleepBuzz", d.sleepBuzz),
+            sleepRewindSecs = store.getInt("sleepRewind", d.sleepRewindSecs),
             chapterContext = store.getBoolean("chapterContext", d.chapterContext),
             remainingTime = store.getBoolean("remainingTime", d.remainingTime),
             keepScreenOn = store.getBoolean("keepScreenOn", d.keepScreenOn),

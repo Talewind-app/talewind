@@ -262,11 +262,7 @@ private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: 
     if (marks.isEmpty()) Text("No bookmarks in this book yet.", Modifier.padding(16.dp).padding(bottom = 24.dp))
     LazyColumn {
         items(marks, key = { it.id }) { b ->
-            val automatic = when (b.kind) {
-                BookmarkKind.USER -> null
-                BookmarkKind.SKIP -> "Before your last jump"
-                BookmarkKind.SLEEP -> "When the sleep timer was set"
-            }
+            val automatic = b.kind.madeBy
             ListItem(
                 modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(b.timeSecs) },
                 headlineContent = { Text(clock(b.timeSecs)) },
@@ -315,6 +311,10 @@ private fun SleepPanel(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
     fun pick(choice: Int?) { vm.setSleep(choice); onDone() }
     PanelTitle(sleepLabel(ui.sleep))
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).padding(bottom = 24.dp).imePadding()) {
+        if (ui.sleep is SleepTimer.Countdown) {
+            TextButton(onClick = { vm.startSleepOver(); onDone() }) { Text("Start over") }
+            TextButton(onClick = { vm.addSleep(5); onDone() }) { Text("Add 5 minutes") }
+        }
         if (ui.sleep != SleepTimer.Off) TextButton(onClick = { pick(null) }) { Text("Turn off") }
         TextButton(onClick = { pick(Prefs.END_OF_CHAPTER) }) { Text(if (ui.chapters.size > 1) "End of chapter" else "End of book") }
         listOf(5, 10, 15, 30, 45, 60).forEach { m -> TextButton(onClick = { pick(m) }) { Text(if (m == 60) "1 hour" else "$m minutes") } }
@@ -336,7 +336,14 @@ private fun PanelTitle(text: String) = Text(text, Modifier.padding(horizontal = 
 
 private fun chapterName(ui: PlayerUi, index: Int) = ui.chapters.getOrNull(index)?.title?.ifBlank { null } ?: "Chapter ${index + 1}"
 
-private fun speedText(s: Float) = "%.2f".format(s).trimEnd('0').trimEnd('.', ',') + "×"
+/** What made an automatic bookmark; null for the person's own. */
+val BookmarkKind.madeBy get() = when (this) {
+    BookmarkKind.USER -> null
+    BookmarkKind.SKIP -> "Before your last jump"
+    BookmarkKind.SLEEP -> "When the sleep timer was last set"
+}
+
+fun speedText(s: Float) = "%.2f".format(s).trimEnd('0').trimEnd('.', ',') + "×"
 
 private fun sleepText(s: SleepTimer) = when (s) {
     is SleepTimer.Countdown -> clock(s.remainingSecs.toDouble())
