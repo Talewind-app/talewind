@@ -51,6 +51,7 @@ object Importer {
         val tags = local.map { readTags(context, it) }
         val read = audioFiles(context, local.mapIndexed { i, uri -> uri to files[i].title + "." }, tags).mapIndexed { i, f -> f.copy(uri = files[i].uri) }
         lib.setCloudDetails(book.id, tags[0].title, tags[0].author, read)
+        Genres.ofFile(context.talewind, local.first())?.let { lib.noteGenre(book.id, it) }
         if (!Covers.has(context, book.id)) tags.firstNotNullOfOrNull { it.cover }?.let { Covers.save(context, book.id, it) }
         var start = 0.0
         return read.map { f -> ServerTrack(f.uri, start, f.durationSecs).also { start += f.durationSecs } }

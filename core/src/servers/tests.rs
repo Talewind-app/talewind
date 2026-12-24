@@ -82,7 +82,7 @@ impl Fake {
                 (200, json!({ "book": [{ "libraryItem": { "id": "b2", "mediaType": "book",
                     "media": { "duration": 5, "metadata": { "title": "X", "authors": [{ "name": "A" }, { "name": "B" }] } } } }] }))
             }
-            ("GET", "/api/items/b1") => (200, json!({ "media": { "tracks": [
+            ("GET", "/api/items/b1") => (200, json!({ "media": { "tags": ["Owned"], "metadata": { "genres": ["Fantasy"] }, "tracks": [
                 { "ino": "11", "startOffset": 0, "duration": 60.0 }, { "ino": "12", "startOffset": 60.0, "duration": 40.0 }],
                 "duration": 100.0, "chapters": [{ "start": 0, "title": "One" }, { "start": 30.5, "title": "" }] } })),
             ("GET", p) if p.starts_with("/api/me/progress/") => match self.progress.get(&p[17..]) {
@@ -200,6 +200,7 @@ fn browses_and_finds_the_files() {
     assert!(!c.items("l1".into(), 1, 2).unwrap().has_more);
     assert_eq!(c.search("l1".into(), "a+b &c".into()).unwrap()[0].author.as_deref(), Some("A, B"));
 
+    assert_eq!(c.genres("b1".into()).unwrap(), ["Fantasy", "Owned"]);
     let tracks = c.tracks("b1".into()).unwrap();
     assert!(tracks[1].url.ends_with("/api/items/b1/file/12"));
     assert_eq!(c.request_headers(tracks[1].url.clone()).unwrap().len(), 1);

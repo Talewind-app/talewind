@@ -432,6 +432,15 @@ impl ServerClient {
         }
     }
 
+    /// What the server says about the type of book, for `note_genre`.
+    pub fn genres(&self, item_id: String) -> Result<Vec<String>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::genres(self, &item_id),
+            ServerKind::Jellyfin => jellyfin::genres(self, &item_id),
+            ServerKind::Plex => plex::genres(self, &item_id),
+        }
+    }
+
     /// The book's audio files. Ask right before playing: a file's address can change.
     pub fn tracks(&self, item_id: String) -> Result<Vec<ServerTrack>> {
         let tracks = match self.kind {

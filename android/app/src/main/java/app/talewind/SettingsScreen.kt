@@ -42,7 +42,7 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             ListItem(
                 modifier = Modifier.clickable(onClick = onOpenStats),
                 headlineContent = { Text("Listening stats") },
-                supportingContent = { Text("How long you've listened, by day and by book.") },
+                supportingContent = { Text("Your listening time, goals, milestones and types of books.") },
             )
 
             Heading("Library folders")
@@ -150,7 +150,7 @@ private fun Toggle(title: String, on: Boolean, about: String? = null, onChange: 
 }
 
 @Composable
-private fun <T> Choice(title: String, value: T, options: List<Pair<T, String>>, about: String? = null, onPick: (T) -> Unit) {
+fun <T> Choice(title: String, value: T, options: List<Pair<T, String>>, about: String? = null, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     ListItem(
         modifier = Modifier.clickable { open = true },

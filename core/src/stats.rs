@@ -15,12 +15,22 @@ pub struct BookTime {
     pub secs: i64,
 }
 
+/// The time spent on one type of book.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GenreTime {
+    /// None when it isn't known.
+    pub genre: Option<String>,
+    pub secs: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ListeningTime {
     /// Seconds of listening in each period.
     pub periods: Vec<i64>,
     /// The time of each book in all the periods together, longest first.
     pub books: Vec<BookTime>,
+    /// The same by type of book, longest first, with the unknown ones last.
+    pub genres: Vec<GenreTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -56,23 +66,27 @@ impl BookLibrary {
     /// in seconds since 1970.
     pub fn listening_time(&self, bounds: Vec<i64>) -> Result<ListeningTime, LibraryError> {
         let mut periods = vec![0; bounds.len().saturating_sub(1)];
-        let (Some(start), Some(end)) = (bounds.first(), bounds.last()) else { return Ok(ListeningTime { periods, books: Vec::new() }) };
+        let (Some(start), Some(end)) = (bounds.first(), bounds.last()) else { return Ok(ListeningTime { periods, books: Vec::new(), genres: Vec::new() }) };
         let c = self.conn();
         let mut s = c.prepare(
-            "SELECT l.book_id, b.title, l.started_at, l.ended_at FROM listening l LEFT JOIN books b ON b.id = l.book_id
+            "SELECT l.book_id, b.title, l.started_at, l.ended_at, COALESCE(b.genre, l.genre) FROM listening l LEFT JOIN books b ON b.id = l.book_id
              WHERE l.ended_at > ?1 AND l.started_at < ?2 AND l.ended_at > l.started_at",
         )?;
         let mut books: HashMap<Option<i64>, BookTime> = HashMap::new();
+        let mut genres: HashMap<Option<String>, i64> = HashMap::new();
         let mut rows = s.query([start, end])?;
         while let Some(r) = rows.next()? {
             let book_id = r.get(0)?;
             let title = r.get(1)?;
             let secs = share(&bounds, &mut periods, r.get(2)?, r.get(3)?);
             books.entry(book_id).or_insert(BookTime { book_id, title, secs: 0 }).secs += secs;
+            *genres.entry(r.get(4)?).or_default() += secs;
         }
         let mut books: Vec<_> = books.into_values().collect();
         books.sort_by(|a, b| b.secs.cmp(&a.secs).then_with(|| a.title.cmp(&b.title)));
-        Ok(ListeningTime { periods, books })
+        let mut genres: Vec<_> = genres.into_iter().map(|(genre, secs)| GenreTime { genre, secs }).collect();
+        genres.sort_by(|a, b| (a.genre.is_none(), b.secs, &a.genre).cmp(&(b.genre.is_none(), a.secs, &b.genre)));
+        Ok(ListeningTime { periods, books, genres })
     }
 
     /// `days` holds the start of each day from the first one with listening, today, and tomorrow.

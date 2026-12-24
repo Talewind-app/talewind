@@ -159,6 +159,10 @@ fn duration(v: &Value) -> f64 {
     v["RunTimeTicks"].as_f64().or_else(|| v["MediaSources"][0]["RunTimeTicks"].as_f64()).unwrap_or(0.0) / TICKS
 }
 
+pub(super) fn genres(c: &ServerClient, id: &str) -> Result<Vec<String>> {
+    Ok(item(c, id)?["Genres"].as_array().into_iter().flatten().filter_map(text).collect())
+}
+
 pub(super) fn tracks(c: &ServerClient, id: &str) -> Result<Vec<ServerTrack>> {
     let v = item(c, id)?;
     // `static` asks for the file as it is, which only needs permission to play, not to download.

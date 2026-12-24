@@ -56,6 +56,9 @@ data class Prefs(
     val downloadOnWifiOnly: Boolean = true,
     val theme: ThemeChoice = ThemeChoice.System,
     val colors: ColorChoice = ColorChoice.Standard,
+    /** Listening goals; 0 is none. */
+    val dailyGoalMins: Int = 0,
+    val yearlyGoalBooks: Int = 0,
     val grid: Boolean = false,
     val rootSort: SortBy = SortBy.RECENT,
     val folderSort: SortBy = SortBy.TITLE,
@@ -90,6 +93,7 @@ class Settings(context: Context) {
             .putBoolean("keepScreenOn", p.keepScreenOn).putBoolean("openPlayer", p.openPlayerOnLaunch)
             .putBoolean("autoDownload", p.autoDownload).putBoolean("wifiOnly", p.downloadOnWifiOnly)
             .putString("theme", p.theme.name).putString("colors", p.colors.name).putBoolean("grid", p.grid)
+            .putInt("dailyGoal", p.dailyGoalMins).putInt("yearlyGoal", p.yearlyGoalBooks)
             .putString("rootSort", p.rootSort.name).putString("folderSort", p.folderSort.name)
             .apply()
     }
@@ -127,6 +131,8 @@ class Settings(context: Context) {
             downloadOnWifiOnly = store.getBoolean("wifiOnly", d.downloadOnWifiOnly),
             theme = ThemeChoice.entries.find { it.name == store.getString("theme", null) } ?: d.theme,
             colors = ColorChoice.entries.find { it.name == store.getString("colors", null) } ?: d.colors,
+            dailyGoalMins = store.getInt("dailyGoal", d.dailyGoalMins),
+            yearlyGoalBooks = store.getInt("yearlyGoal", d.yearlyGoalBooks),
             grid = store.getBoolean("grid", d.grid),
             rootSort = sort("rootSort", d.rootSort),
             folderSort = sort("folderSort", d.folderSort),
