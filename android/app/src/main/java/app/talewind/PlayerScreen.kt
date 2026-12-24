@@ -1,5 +1,6 @@
 package app.talewind
 
+import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,10 +35,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
+import uniffi.talewind_core.ListeningSession
 import uniffi.talewind_core.SleepTimer
+import uniffi.talewind_core.chapterAt
 import kotlin.math.roundToInt
 
-private enum class Panel { Chapters, Bookmarks, Speed, Sleep }
+private enum class Panel { Chapters, Bookmarks, History, Speed, Sleep }
 
 /** The small player at the bottom of the other screens. Tapping it opens the full one. */
 @Composable
@@ -101,6 +105,7 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
                 title = {},
                 navigationIcon = { IconButton(onClick = close) { Icon(Icons.Default.KeyboardArrowDown, "Close player") } },
                 actions = {
+                    IconButton(onClick = { panel = Panel.History }) { Icon(Icons.Default.History, "Listening history") }
                     IconButton(onClick = { noteFor = vm.addBookmark() }) { Icon(Icons.Default.BookmarkAdd, "Add bookmark") }
                     IconButton(onClick = { panel = Panel.Bookmarks }) { Icon(Icons.Default.Bookmarks, "Bookmarks") }
                 },
@@ -127,6 +132,7 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
             when (p) {
                 Panel.Chapters -> ChapterList(vm, ui, onDone = { panel = null })
                 Panel.Bookmarks -> BookmarkList(vm, onJump = { vm.jumpTo(it); panel = null }, onEdit = { panel = null; noteFor = it })
+                Panel.History -> HistoryList(vm, ui, onJump = { vm.jumpTo(it); panel = null })
                 Panel.Speed -> SpeedPanel(vm, ui)
                 Panel.Sleep -> SleepPanel(vm, ui, onDone = { panel = null })
             }
@@ -277,6 +283,44 @@ private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: 
         }
     }
 }
+
+/** When this book was played, newest first. A sitting opens to places about five minutes apart, to find the last one still remembered. */
+@Composable
+private fun HistoryList(vm: PlayerViewModel, ui: PlayerUi, onJump: (Double) -> Unit) {
+    val sittings = remember { vm.history() }
+    // Sittings never share a start, so that's what tells them apart.
+    var open by rememberSaveable { mutableStateOf(sittings.firstOrNull()?.startedAt) }
+    PanelTitle("Listening history")
+    if (sittings.isEmpty()) Text("Nothing yet. Once you've listened to this book for a while, you can come back here to a place from before.", Modifier.padding(16.dp).padding(bottom = 24.dp))
+    LazyColumn {
+        sittings.forEach { s ->
+            val isOpen = open == s.startedAt
+            item(key = s.startedAt) {
+                val context = LocalContext.current
+                ListItem(
+                    modifier = Modifier.clickable(onClickLabel = if (isOpen) "Hide places" else "Show places") { open = if (isOpen) null else s.startedAt },
+                    headlineContent = { Text(DateUtils.formatDateRange(context, s.startedAt * 1000, s.marks.last().at * 1000, WHEN)) },
+                    supportingContent = { Text("${clock(s.marks.first().positionSecs)} to ${clock(s.marks.last().positionSecs)}") },
+                    trailingContent = { Icon(if (isOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null) },
+                )
+            }
+            if (isOpen) {
+                items(s.marks, key = { "${s.startedAt} ${it.at}" }) { m ->
+                    val context = LocalContext.current
+                    ListItem(
+                        modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(m.positionSecs) }.padding(start = 24.dp),
+                        headlineContent = { Text(DateUtils.formatDateTime(context, m.at * 1000, DateUtils.FORMAT_SHOW_TIME)) },
+                        supportingContent = chapterAt(ui.chapters, m.positionSecs)?.let { { Text(chapterName(ui, it.toInt()), maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+                        trailingContent = { Text(clock(m.positionSecs)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val ListeningSession.startedAt get() = marks.first().at
+private const val WHEN = DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

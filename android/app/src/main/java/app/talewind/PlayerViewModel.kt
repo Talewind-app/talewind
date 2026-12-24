@@ -26,6 +26,7 @@ import uniffi.talewind_core.Book
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.Chapter
+import uniffi.talewind_core.ListeningSession
 import uniffi.talewind_core.ServerClient
 import uniffi.talewind_core.ServerException
 import uniffi.talewind_core.ServerItem
@@ -372,6 +373,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addBookmark(): Bookmark? = _ui.value.book?.let { lib.addBookmark(it.id, _ui.value.positionSecs, null) }
     fun bookmarks(): List<Bookmark> = _ui.value.book?.let { lib.bookmarks(it.id) } ?: emptyList()
+    fun history(): List<ListeningSession> = _ui.value.book?.let { lib.listeningHistory(it.id, HISTORY_SHOWN) } ?: emptyList()
     fun setNote(bookmark: Bookmark, note: String) = lib.setBookmarkNote(bookmark.id, note.trim().ifEmpty { null })
     fun deleteBookmark(bookmark: Bookmark) = lib.deleteBookmark(bookmark.id)
 
@@ -392,6 +394,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
+        const val HISTORY_SHOWN = 50u
         const val AUTO_PLAY_WITHIN_MS = 10 * 60_000L
     }
 }

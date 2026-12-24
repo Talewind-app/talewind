@@ -441,6 +441,7 @@ impl BookLibrary {
         }
         for (b, offset) in parts.iter().zip(&offsets) {
             tx.execute("UPDATE bookmarks SET book_id = ?2, time = time + ?3 WHERE book_id = ?1", params![b.id, id, offset])?;
+            crate::history::move_to_joined(&tx, b.id, id, *offset)?;
             tx.execute("DELETE FROM books WHERE id = ?1", [b.id])?;
         }
         let book = get_book(&tx, id)?;
@@ -475,6 +476,7 @@ impl BookLibrary {
                 "UPDATE bookmarks SET book_id = ?2, time = MAX(time - ?3, 0) WHERE book_id = ?1 AND (time < ?4 OR ?5)",
                 params![id, part, start, end, i == files.len() - 1],
             )?;
+            crate::history::move_to_part(&tx, id, part, start, end, i == files.len() - 1)?;
             start = end;
         }
         tx.execute("DELETE FROM books WHERE id = ?1", [id])?;

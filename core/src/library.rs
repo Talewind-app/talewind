@@ -155,6 +155,7 @@ impl BookLibrary {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::shelves::SCHEMA)?;
         conn.execute_batch(crate::linked::SCHEMA)?;
+        conn.execute_batch(crate::history::SCHEMA)?;
         migrate(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }

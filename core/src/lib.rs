@@ -4,6 +4,7 @@ uniffi::setup_scaffolding!();
 
 pub mod chapters;
 pub mod cloud;
+pub mod history;
 pub mod library;
 pub mod linked;
 pub mod servers;
