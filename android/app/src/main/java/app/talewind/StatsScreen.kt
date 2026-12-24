@@ -1,0 +1,206 @@
+package app.talewind
+
+import android.text.format.DateFormat
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.time.format.TextStyle
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import uniffi.talewind_core.BookLibrary
+import uniffi.talewind_core.BookTime
+import uniffi.talewind_core.ListeningStreaks
+
+private enum class Span(val label: String) { Week("7 days"), Month("30 days"), Year("12 months") }
+
+/** A bar of the chart. */
+private data class Period(val start: LocalDate, val secs: Long)
+
+private data class Stats(
+    val span: Span,
+    val periods: List<Period>,
+    val books: List<BookTime>,
+    /** Days in the span since listening was first counted. */
+    val days: Long,
+    val streaks: ListeningStreaks,
+    val allTime: Long,
+    val since: LocalDate?,
+    val finished: Int,
+)
+
+private fun load(library: BookLibrary, span: Span): Stats {
+    val zone = ZoneId.systemDefault()
+    fun LocalDate.epoch() = atStartOfDay(zone).toEpochSecond()
+    val today = LocalDate.now(zone)
+    val tomorrow = today.plusDays(1)
+    val month = today.withDayOfMonth(1)
+    val starts = when (span) {
+        Span.Week -> (6L downTo 0).map(today::minusDays)
+        Span.Month -> (29L downTo 0).map(today::minusDays)
+        Span.Year -> (11L downTo 0).map(month::minusMonths)
+    }
+    val time = library.listeningTime((starts + tomorrow).map { it.epoch() })
+    // A clock that was wrong once can put the first day after today.
+    val since = library.firstListenedAt()?.let { Instant.ofEpochSecond(it).atZone(zone).toLocalDate() }?.coerceAtMost(today)
+    val allDays = generateSequence(since ?: today) { it.plusDays(1) }.takeWhile { it <= tomorrow }.map { it.epoch() }.toList()
+    return Stats(
+        span,
+        starts.zip(time.periods, ::Period),
+        time.books,
+        tomorrow.toEpochDay() - maxOf(since ?: today, starts.first()).toEpochDay(),
+        library.listeningStreaks(allDays),
+        library.listeningTime(listOf(allDays.first(), allDays.last())).periods.sum(),
+        since,
+        library.books().count { it.finished },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun StatsScreen(onBack: () -> Unit) {
+    val app = LocalContext.current.talewind
+    val changes by app.libraryChanges.collectAsState()
+    var span by rememberSaveable { mutableStateOf(Span.Week) }
+    var chosen by rememberSaveable(span) { mutableStateOf<Int?>(null) }
+    // The last ones stay on screen while others load.
+    val stats by produceState<Stats?>(null, span, changes) { value = withContext(Dispatchers.IO) { load(app.library, span) } }
+    BackHandler(onBack = onBack)
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text("Listening stats") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to settings") } })
+        },
+    ) { pad ->
+        val s = stats ?: return@Scaffold
+        LazyColumn(Modifier.padding(pad).fillMaxSize()) {
+            if (s.since == null) {
+                item { Text("Nothing yet. Listen to a book, and the time you spend shows up here.", Modifier.padding(16.dp)) }
+                return@LazyColumn
+            }
+            item {
+                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Span.entries.forEach { FilterChip(selected = it == span, onClick = { span = it }, label = { Text(it.label) }) }
+                }
+            }
+            item { Total(s, s.periods.getOrNull(chosen ?: -1)) }
+            item { Bars(s, chosen, onChoose = { chosen = if (chosen == it) null else it }) }
+            item { Title("All together") }
+            item { Fact("Days in a row", "${s.streaks.now}") }
+            item { Fact("Most days in a row", "${s.streaks.longest}") }
+            item { Fact("Finished books in your library", "${s.finished}") }
+            item { Fact("Since ${DAY.format(s.since)}", listened(s.allTime)) }
+            if (s.books.isNotEmpty()) {
+                item { Title("Books in these ${s.span.label}") }
+                items(s.books, key = { it.bookId ?: -1 }) { b -> Fact(b.title ?: "Books you've removed", listened(b.secs)) }
+            }
+            item { Text("This is the time you spent, not the length of what you heard: an hour at 2× counts as one hour.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+/** The whole span, or the bar that was tapped. */
+@Composable
+private fun Total(s: Stats, chosen: Period?) {
+    val secs = chosen?.secs ?: s.periods.sumOf { it.secs }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(listened(secs), style = MaterialTheme.typography.headlineMedium)
+        Text(
+            if (chosen != null) name(chosen, s.span) else "${listened(secs / s.days.coerceAtLeast(1))} a day on average",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun Bars(s: Stats, chosen: Int?, onChoose: (Int) -> Unit) {
+    val most = s.periods.maxOf { it.secs }.coerceAtLeast(1)
+    val line = MaterialTheme.colorScheme.outlineVariant
+    Column(Modifier.padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().height(140.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            s.periods.forEachIndexed { i, p ->
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .selectable(selected = i == chosen, onClick = { onChoose(i) })
+                        .semantics { contentDescription = "${name(p, s.span)}, ${listened(p.secs)}" },
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    val color = MaterialTheme.colorScheme.primary
+                    if (p.secs > 0) Box(
+                        Modifier.widthIn(max = 24.dp).fillMaxWidth().fillMaxHeight((p.secs.toFloat() / most).coerceAtLeast(0.02f))
+                            .background(if (chosen == null || chosen == i) color else color.copy(alpha = 0.4f), RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = line)
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            // Thirty dates don't fit, so each covers a stretch of six.
+            val each = if (s.span == Span.Month) 6 else 1
+            s.periods.chunked(each).forEach { Label(it.first(), s.span, Modifier.weight(1f)) }
+        }
+    }
+}
+
+@Composable
+private fun Label(p: Period, span: Span, modifier: Modifier) {
+    val text = when (span) {
+        Span.Week -> p.start.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault())
+        Span.Month -> SHORT_DAY.format(p.start)
+        Span.Year -> p.start.month.getDisplayName(TextStyle.NARROW_STANDALONE, Locale.getDefault())
+    }
+    Text(
+        text, modifier, maxLines = 1, softWrap = false,
+        textAlign = if (span == Span.Month) null else TextAlign.Center,
+        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun Title(text: String) = Text(
+    text,
+    Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp).semantics { heading() },
+    style = MaterialTheme.typography.titleSmall,
+    color = MaterialTheme.colorScheme.primary,
+)
+
+@Composable
+private fun Fact(name: String, value: String) = ListItem(
+    headlineContent = { Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+    trailingContent = { Text(value, style = MaterialTheme.typography.bodyMedium) },
+)
+
+/** In the order this language writes it, such as "Dec 24" or "24 Dec". */
+private fun best(parts: String) = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(Locale.getDefault(), parts))
+
+private val DAY = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
+private val WEEKDAY = DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)
+private val SHORT_DAY = best("MMMd")
+private val MONTH = best("yMMMM")
+
+private fun name(p: Period, span: Span) = (if (span == Span.Year) MONTH else WEEKDAY).format(p.start)
+
+private fun listened(secs: Long) = if (secs in 1..59) "Under 1 min" else duration(secs.toDouble())
