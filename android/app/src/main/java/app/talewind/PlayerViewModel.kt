@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -356,6 +357,16 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             else -> SleepTimer.Countdown((choice * 60).toUInt())
         }
         if (choice != null) settings.update { it.copy(lastSleep = choice) }
+    }
+
+    /** Gives the timer its full time again. Whoever does that is awake, so it's the place to come back to. */
+    fun startSleepOver() {
+        getApplication<TalewindApp>().sleep.value = settings.now.lastTimer()
+        _ui.value.book?.let { lib.setAutoBookmark(it.id, _ui.value.positionSecs, BookmarkKind.SLEEP) }
+    }
+
+    fun addSleep(minutes: Int) = getApplication<TalewindApp>().sleep.update { now ->
+        if (now is SleepTimer.Countdown) SleepTimer.Countdown(now.remainingSecs + (minutes * 60).toUInt()) else now
     }
 
     fun addBookmark(): Bookmark? = _ui.value.book?.let { lib.addBookmark(it.id, _ui.value.positionSecs, null) }

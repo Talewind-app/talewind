@@ -265,7 +265,7 @@ private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: 
             val automatic = when (b.kind) {
                 BookmarkKind.USER -> null
                 BookmarkKind.SKIP -> "Before your last jump"
-                BookmarkKind.SLEEP -> "When the sleep timer was set"
+                BookmarkKind.SLEEP -> "When the sleep timer was last set"
             }
             ListItem(
                 modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(b.timeSecs) },
@@ -315,6 +315,10 @@ private fun SleepPanel(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
     fun pick(choice: Int?) { vm.setSleep(choice); onDone() }
     PanelTitle(sleepLabel(ui.sleep))
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).padding(bottom = 24.dp).imePadding()) {
+        if (ui.sleep is SleepTimer.Countdown) {
+            TextButton(onClick = { vm.startSleepOver(); onDone() }) { Text("Start over") }
+            TextButton(onClick = { vm.addSleep(5); onDone() }) { Text("Add 5 minutes") }
+        }
         if (ui.sleep != SleepTimer.Off) TextButton(onClick = { pick(null) }) { Text("Turn off") }
         TextButton(onClick = { pick(Prefs.END_OF_CHAPTER) }) { Text(if (ui.chapters.size > 1) "End of chapter" else "End of book") }
         listOf(5, 10, 15, 30, 45, 60).forEach { m -> TextButton(onClick = { pick(m) }) { Text(if (m == 60) "1 hour" else "$m minutes") } }

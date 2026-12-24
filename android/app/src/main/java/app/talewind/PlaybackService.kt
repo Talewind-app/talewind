@@ -40,12 +40,10 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerException
 import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.chapterAt
-import uniffi.talewind_core.sleepTimerTick
 import uniffi.talewind_core.smartRewind
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -67,9 +65,10 @@ class PlaybackService : MediaSessionService() {
     private var sendingMove: Job? = null
     private lateinit var settings: Settings
     private var chapters: List<Chapter> = emptyList()
+    private lateinit var sleep: SleepKeeper
 
-    /** Where the end-of-chapter timer stops, in whole-book time. Null until it's worked out. */
-    private var sleepAt: Double? = null
+    /** The sleep timer just stopped the book, and a shake may start it again: Android mustn't put the service aside. */
+    private var awaitingShake = false
     private var boost: LoudnessEnhancer? = null
     private val speechSpeed = SpeechSpeed()
 
@@ -86,6 +85,10 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        sleep = SleepKeeper(this, player, scope, realSpeed = { speechSpeed.realSpeed }) { listening ->
+            awaitingShake = listening
+            session?.let { onUpdateNotification(it, player.playWhenReady) }
+        }
         player.addListener(PlaceKeeper())
         player.addListener(Playlist())
         player.addListener(object : Player.Listener {
@@ -112,20 +115,10 @@ class PlaybackService : MediaSessionService() {
                 player.skipSilenceEnabled = it.shortenPauses
             }
         }
-        scope.launch { sleepLoop() }
         scope.launch {
             while (true) {
                 paceDownloads()
                 delay(500)
-            }
-        }
-        scope.launch {
-            var before: SleepTimer = SleepTimer.Off
-            talewind.sleep.collect { now ->
-                if (before == SleepTimer.Off && now != SleepTimer.Off) {
-                    player.currentMediaItem?.bookId?.let { library.setAutoBookmark(it, player.bookPositionSecs, BookmarkKind.SLEEP) }
-                }
-                before = now
             }
         }
         scope.launch { talewind.libraryChanges.collect { readChapters() } }
@@ -149,6 +142,7 @@ class PlaybackService : MediaSessionService() {
 
     private fun readChapters() {
         chapters = player.currentMediaItem?.bookId?.let(library::chapters) ?: emptyList()
+        sleep.chapters = chapters
     }
 
     /** Skip buttons for the notification and lock screen, showing the person's own intervals. */
@@ -224,6 +218,7 @@ class PlaybackService : MediaSessionService() {
         /** Next and previous on headphones and in cars, which the session would refuse in a one-file book. */
         override fun onMediaButtonEvent(session: MediaSession, controllerInfo: MediaSession.ControllerInfo, intent: Intent): Boolean {
             val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java) ?: return false
+            if (sleep.takesPress(key, intent)) return true
             // Media3 stops the player when its notification is dismissed, and a busy phone can drop it by itself.
             // Only the notification's own buttons carry the session's address: a headset's stop still stops.
             if (key.keyCode == KeyEvent.KEYCODE_MEDIA_STOP && intent.data != null && player.playWhenReady) {
@@ -248,12 +243,12 @@ class PlaybackService : MediaSessionService() {
             if (mediaItem?.bookId == bookId) return
             bookId = mediaItem?.bookId
             pausedAt = null // The pause was in the other book.
-            sleepAt = null
+            sleep.bookChanged()
             readChapters()
         }
 
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-            if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) sleepAt = null
+            if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) sleep.moved()
         }
 
         override fun onPlaybackStateChanged(state: Int) {
@@ -324,53 +319,6 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** Counts the sleep timer down while something plays, fading out over the last seconds. */
-    private suspend fun sleepLoop() {
-        while (true) {
-            var wait = 1000L
-            if (talewind.sleep.value == SleepTimer.EndOfChapter && player.isPlaying) {
-                val at = sleepAt ?: chapterEnd().also { sleepAt = it }
-                // Shortened pauses go by several times faster than the rest, and chapters often end in one.
-                wait = ((at - player.bookPositionSecs) / (player.playbackParameters.speed * 5) * 1000).toLong().coerceIn(20, 500)
-            }
-            delay(wait)
-            val timer = talewind.sleep.value
-            if (timer != SleepTimer.EndOfChapter) sleepAt = null
-            var volume = 1f
-            if (player.isPlaying) {
-                if (timer is SleepTimer.Countdown) {
-                    val tick = sleepTimerTick(timer)
-                    talewind.sleep.value = tick.state
-                    val left = (tick.state as? SleepTimer.Countdown)?.remainingSecs?.toInt()
-                    if (tick.shouldPause) player.pause() else if (left != null && left <= FADE_SECS) volume = left / (FADE_SECS + 1f)
-                }
-                val at = sleepAt
-                if (timer == SleepTimer.EndOfChapter && at != null && player.bookPositionSecs >= at - 0.05) {
-                    talewind.sleep.value = SleepTimer.Off
-                    player.pause()
-                    // Just inside the next chapter, so that's where the book opens again.
-                    player.seekToBookPosition(at + 0.01)
-                }
-            }
-            if (player.volume != volume) player.volume = volume
-        }
-    }
-
-    /** The end of the chapter playing now. The last one ends with the book, which stops by itself. */
-    private fun chapterEnd(): Double {
-        val i = chapterAt(chapters, player.bookPositionSecs)?.toInt() ?: return Double.MAX_VALUE
-        return chapters.getOrNull(i + 1)?.start ?: Double.MAX_VALUE
-    }
-
-    private fun restartSleepTimer() {
-        if (!settings.now.autoSleep) return
-        when (val last = settings.now.lastSleep) {
-            0 -> {}
-            Prefs.END_OF_CHAPTER -> talewind.sleep.value = SleepTimer.EndOfChapter
-            else -> talewind.sleep.value = SleepTimer.Countdown((last * 60).toUInt())
-        }
-    }
-
     /** Steps back a little after a pause, further after a longer one. */
     private fun rewindAfterPause(pausedMs: Long) {
         val at = player.bookPositionSecs
@@ -381,6 +329,7 @@ class PlaybackService : MediaSessionService() {
 
     private inner class PlaceKeeper : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            sleep.playingChanged()
             if (!isPlaying) savePlace(send = true)
         }
 
@@ -391,7 +340,7 @@ class PlaybackService : MediaSessionService() {
             }
             val paused = pausedAt?.let { SystemClock.elapsedRealtime() - it } ?: 0
             pausedAt = null
-            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) restartSleepTimer()
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) sleep.playPressed()
             if (paused > 0 && player.playbackState != Player.STATE_ENDED) rewindAfterPause(paused)
             if (paused > STALE_AFTER_MS) catchUp()
         }
@@ -458,10 +407,15 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    @OptIn(UnstableApi::class)
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) =
+        super.onUpdateNotification(session, startInForegroundRequired || awaitingShake)
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onDestroy() {
         if (player.isPlaying) savePlace(send = true)
+        sleep.release()
         scope.cancel()
         talewind.sleep.value = SleepTimer.Off
         talewind.unloadBook = null
@@ -480,7 +434,6 @@ class PlaybackService : MediaSessionService() {
         const val ENOUGH_BUFFERED_MS = 20_000L
         const val SEND_MOVE_AFTER_MS = 1_500L
         const val STALE_AFTER_MS = 30_000L
-        const val FADE_SECS = 5
         const val BOOST_MILLIBELS = 600 // Twice the volume.
         val SKIP_BACK = SessionCommand("app.talewind.SKIP_BACK", Bundle.EMPTY)
         val SKIP_FORWARD = SessionCommand("app.talewind.SKIP_FORWARD", Bundle.EMPTY)
