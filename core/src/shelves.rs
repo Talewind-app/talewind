@@ -177,7 +177,7 @@ pub(crate) fn write_chapters(c: &Connection, book_id: i64, chapters: &[Chapter])
     Ok(())
 }
 
-fn read_chapters_of(c: &Connection, book_id: i64) -> rusqlite::Result<Vec<Chapter>> {
+pub(crate) fn read_chapters_of(c: &Connection, book_id: i64) -> rusqlite::Result<Vec<Chapter>> {
     let mut s = c.prepare("SELECT title, start, duration FROM chapters WHERE book_id = ?1 ORDER BY idx")?;
     let rows = s.query_map([book_id], |r| Ok(Chapter { title: r.get(0)?, start: r.get(1)?, duration: r.get(2)? }))?;
     rows.collect()
@@ -439,6 +439,7 @@ impl BookLibrary {
         // The book may have been removed while its chapters were being fetched.
         if get_book(&tx, book_id)?.is_some() {
             write_chapters(&tx, book_id, chapters)?;
+            crate::cue::apply(&tx, book_id)?;
         }
         tx.commit()?;
         Ok(())

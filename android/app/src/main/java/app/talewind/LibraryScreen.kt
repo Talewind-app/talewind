@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.*
@@ -61,7 +62,7 @@ private val filterNames = listOf(
 )
 
 /** What the library screen is asking about. */
-private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete, Genre, Hardcover, Pdfs, Skip }
+private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete, Genre, Hardcover, Pdfs, Cue, Skip }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -311,6 +312,8 @@ private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) 
                     if (count == 1) MenuItem("Edit details", Icons.Default.Edit, onClick = then { onAsk(Ask.Rename) })
                     if (ui.folders.isEmpty()) MenuItem("Type of book", Icons.Default.Category, onClick = then { onAsk(Ask.Genre) })
                     if (ui.selectedBooks.isNotEmpty()) MenuItem("Skip the start and end", Icons.Default.ContentCut, onClick = then { onAsk(Ask.Skip) })
+                    // Servers give their books' chapters.
+                    if (book != null && book.remoteItem == null) MenuItem("Chapters from a .cue file", Icons.AutoMirrored.Filled.List, onClick = then { onAsk(Ask.Cue) })
                     if (book != null) MenuItem("PDFs", Icons.Default.PictureAsPdf, onClick = then { onAsk(Ask.Pdfs) })
                     if (book != null && connected != null) MenuItem("Link to Hardcover", Icons.Default.Link, onClick = then { onAsk(Ask.Hardcover) })
                     MenuItem("Put in a new folder", Icons.Default.CreateNewFolder, onClick = then { onAsk(Ask.FolderForSelection) })
@@ -338,6 +341,7 @@ private fun Question(ask: Ask, ui: LibraryUi, library: LibraryViewModel, onDone:
             val books = remember { ui.books.toList() }
             SkipDialog(books) { onDone(); library.clearSelection() }
         }
+        Ask.Cue -> ui.selectedBooks.singleOrNull()?.let { CueDialog(it) { onDone(); library.clearSelection() } } ?: onDone()
         Ask.Pdfs -> ui.selectedBooks.singleOrNull()?.let { PdfDialog(it) { onDone(); library.clearSelection() } } ?: onDone()
         Ask.Hardcover -> ui.selectedBooks.singleOrNull()?.let { HardcoverLinkDialog(it) { onDone(); library.clearSelection() } } ?: onDone()
         Ask.Genre -> {

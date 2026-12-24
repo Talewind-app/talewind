@@ -230,6 +230,10 @@ class LinkedFolders(private val app: TalewindApp) {
                 val pdfs = children.filter { it.mime == "application/pdf" || it.name.endsWith(".pdf", ignoreCase = true) }
                 if (pdfs.isNotEmpty()) lib.notePdfsBeside(audio.map { it.named() }, pdfs.map { it.named() })
             }
+            val cues = children.filter { it.name.endsWith(".cue", ignoreCase = true) }
+            if (audio.isNotEmpty() && cues.isNotEmpty() && lib.hasNewCues(cues.map { it.uri.toString() })) {
+                lib.noteCuesBeside(audio.map { it.named() }, cues.mapNotNull { readCue(app, it.uri, it.name) })
+            }
             // Most of the time goes into waiting for answers, so a few folders are asked for together.
             for (some in folders.chunked(AT_ONCE)) {
                 val inside = coroutineScope { some.map { async { children(it) } }.awaitAll() }

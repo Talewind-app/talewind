@@ -79,7 +79,9 @@ fn write_files(c: &Connection, book_id: i64, files: &[AudioFile]) -> rusqlite::R
         _ if known => chapters_of_files(files),
         _ => Vec::new(),
     };
-    write_chapters(c, book_id, &chapters)
+    write_chapters(c, book_id, &chapters)?;
+    crate::cue::apply(c, book_id)?;
+    Ok(())
 }
 
 fn total(files: &[AudioFile]) -> f64 {

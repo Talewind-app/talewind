@@ -123,7 +123,7 @@ impl BookLibrary {
 }
 
 /// A file name for comparing: no ending, spaces or punctuation.
-fn bare(name: &str) -> String {
+pub(crate) fn bare(name: &str) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
     stem.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
