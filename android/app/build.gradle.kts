@@ -59,6 +59,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-session:$media3")
     implementation("androidx.media3:media3-datasource:$media3")
+    implementation("androidx.media3:media3-transformer:$media3")
     implementation("androidx.work:work-runtime:2.10.0")
     implementation("net.java.dev.jna:jna:5.15.0@aar")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

@@ -40,7 +40,7 @@ import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.chapterAt
 import kotlin.math.roundToInt
 
-private enum class Panel { Chapters, Bookmarks, History, Speed, Sleep }
+private enum class Panel { Chapters, Bookmarks, History, Speed, Sleep, Clip }
 
 /** The small player at the bottom of the other screens. Tapping it opens the full one. */
 @Composable
@@ -92,6 +92,7 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
     val book = ui.book ?: return
     var panel by remember { mutableStateOf<Panel?>(null) }
     var noteFor by remember { mutableStateOf<Bookmark?>(null) }
+    var clipFrom by remember { mutableDoubleStateOf(0.0) }
     val video = ui.videoAspect?.takeIf { prefs.showVideo }
     val fullScreen by vm.fullScreen.collectAsState()
     if (video != null) SmallWindowOnLeaving(prefs.smallWindow && ui.isPlaying, video)
@@ -136,10 +137,11 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
         ModalBottomSheet(onDismissRequest = { panel = null }) {
             when (p) {
                 Panel.Chapters -> ChapterList(vm, ui, onDone = { panel = null })
-                Panel.Bookmarks -> BookmarkList(vm, onJump = { vm.jumpTo(it); panel = null }, onEdit = { panel = null; noteFor = it })
+                Panel.Bookmarks -> BookmarkList(vm, onJump = { vm.jumpTo(it); panel = null }, onEdit = { panel = null; noteFor = it }, onClip = { clipFrom = it; panel = Panel.Clip })
                 Panel.History -> HistoryList(vm, ui, onJump = { vm.jumpTo(it); panel = null })
                 Panel.Speed -> SpeedPanel(vm, ui)
                 Panel.Sleep -> SleepPanel(vm, ui, onDone = { panel = null })
+                Panel.Clip -> ui.book?.let { ClipPanel(it, ui.durationSecs, clipFrom, onListen = vm::pause, onDone = { panel = null }) }
             }
         }
     }
@@ -267,9 +269,14 @@ private fun ChapterList(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
 }
 
 @Composable
-private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: (Bookmark) -> Unit) {
+private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: (Bookmark) -> Unit, onClip: (Double) -> Unit) {
     var marks by remember { mutableStateOf(vm.bookmarks()) }
     PanelTitle("Bookmarks")
+    // Whoever wants to share something has just heard it.
+    TextButton(onClick = { onClip(vm.ui.value.positionSecs - CLIP_SECS) }, Modifier.padding(horizontal = 4.dp)) {
+        Icon(Icons.Default.Share, null, Modifier.padding(end = 8.dp))
+        Text("Share a clip of what you just heard")
+    }
     if (marks.isEmpty()) Text("No bookmarks in this book yet.", Modifier.padding(16.dp).padding(bottom = 24.dp))
     LazyColumn {
         items(marks, key = { it.id }) { b ->
@@ -280,6 +287,7 @@ private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: 
                 supportingContent = (b.note ?: automatic)?.let { { Text(it) } },
                 trailingContent = {
                     Row {
+                        IconButton(onClick = { onClip(b.timeSecs) }) { Icon(Icons.Default.Share, "Share a clip from ${clock(b.timeSecs)}") }
                         if (automatic == null) IconButton(onClick = { onEdit(b) }) { Icon(Icons.Default.Edit, "Edit note") }
                         IconButton(onClick = { vm.deleteBookmark(b); marks = vm.bookmarks() }) { Icon(Icons.Default.Delete, "Delete bookmark") }
                     }

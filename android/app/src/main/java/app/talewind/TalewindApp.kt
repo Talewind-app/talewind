@@ -36,6 +36,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         private set
     lateinit var pdfs: Pdfs
         private set
+    val clips by lazy { Clips(this) }
 
     /** Android can ask for cloud folders before [onCreate] has run. */
     val clouds by lazy { CloudAccounts(this) }
