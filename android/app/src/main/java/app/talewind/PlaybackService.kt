@@ -52,6 +52,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -138,10 +139,16 @@ class PlaybackService : MediaLibraryService() {
             }
             .build()
         scope.launch {
-            settings.prefs.collect {
+            settings.prefs.combine(talewind.supporter) { p, supporter -> p.copy(shortenSilences = p.shortenSilences && supporter) }.collect {
                 showButtons()
                 runCatching { boost?.enabled = it.boostVolume }
-                player.skipSilenceEnabled = it.shortenPauses
+                val changed = speechSpeed.shortenPauses != it.shortenPauses || speechSpeed.shortenSilences != it.shortenSilences
+                speechSpeed.shortenPauses = it.shortenPauses
+                speechSpeed.shortenSilences = it.shortenSilences
+                val shorten = it.shortenPauses || it.shortenSilences
+                // The player only passes on a switch that moves.
+                if (changed && player.skipSilenceEnabled == shorten) player.skipSilenceEnabled = !shorten
+                player.skipSilenceEnabled = shorten
             }
         }
         scope.launch {

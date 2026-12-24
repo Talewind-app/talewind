@@ -7,7 +7,7 @@ Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer
 ## Layout
 - `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clear speech above 2×, shorter pauses, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
 - `android/`: Kotlin + Jetpack Compose app, Media3 ExoPlayer for playback.
-- `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, colors, app icons) in Talewind.
+- `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, shorter silences, colors, app icons) in Talewind.
 
 ## Cloud storage
 Library menu + > *Add a cloud folder* opens Android's own folder picker, so any app that shares its folders there works, such as pCloud's. Install the app, sign in to it, and it's in the picker's menu. iCloud has no Android app. [Round Sync](https://roundsync.com) (free) connects to many other services and shares them too. Cloud books download when played.
