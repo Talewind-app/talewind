@@ -89,6 +89,10 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             Toggle("Keep the screen on", p.keepScreenOn, "While the player fills the screen.") { v -> settings.update { it.copy(keepScreenOn = v) } }
             Toggle("Open the player at launch", p.openPlayerOnLaunch) { v -> settings.update { it.copy(openPlayerOnLaunch = v) } }
 
+            Heading("Video")
+            Toggle("Show video", p.showVideo, "Turn it off to only hear video files.") { v -> settings.update { it.copy(showVideo = v) } }
+            if (p.showVideo) Toggle("Small window", p.smallWindow, "A playing video stays on top when you go to another app.") { v -> settings.update { it.copy(smallWindow = v) } }
+
             Heading("Appearance")
             Choice("Theme", p.theme, ThemeChoice.entries.map { it to it.label }) { v -> settings.update { it.copy(theme = v) } }
             val colors = ColorChoice.entries.map { it to if (supporter || it == ColorChoice.Standard) it.label else "${it.label} (supporters)" }
