@@ -1,5 +1,6 @@
 package app.talewind
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -20,6 +21,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) OpenAudioActivity.handle(talewind, intent)
         setContent {
             val prefs by talewind.settings.prefs.collectAsState()
             val dark = when (prefs.theme) {
@@ -35,6 +37,11 @@ class MainActivity : ComponentActivity() {
             val colors = if (supporter) prefs.colors else ColorChoice.Standard
             MaterialTheme(colorScheme = remember(colors, dark) { colorsOf(colors, dark) }) { TalewindRoot(vm, library, servers) }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        OpenAudioActivity.handle(talewind, intent)
     }
 
     override fun onResume() {
@@ -65,7 +72,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     var screen by rememberSaveable { mutableStateOf(Screen.Library) }
     val showPlayer by vm.showPlayer.collectAsState()
     val app = LocalContext.current.talewind
-    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message)) {
+    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message, app.opened.message)) {
         val message by source.collectAsState()
         LaunchedEffect(message) {
             message?.let {
@@ -75,6 +82,13 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         }
     }
     AskForDownloadNotifications()
+    val opened by app.opened.toPlay.collectAsState()
+    LaunchedEffect(opened) {
+        val book = opened?.let(app.library::book) ?: return@LaunchedEffect
+        app.opened.toPlay.value = null
+        vm.showPlayer.value = true
+        vm.play(book)
+    }
     val toLibrary = { screen = Screen.Library }
     when {
         showPlayer -> PlayerScreen(vm, snackbar)

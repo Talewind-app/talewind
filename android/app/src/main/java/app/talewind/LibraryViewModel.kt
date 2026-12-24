@@ -245,6 +245,7 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
         s.folders.forEach { f ->
             lib.deleteFolder(f, withContents).forEach { app.talewind.unloadBook?.invoke(it); Covers.delete(app, it); app.talewind.downloads.forget(it) }
         }
+        app.talewind.opened.cleanUp()
         clearSelection()
         changed()
     }
