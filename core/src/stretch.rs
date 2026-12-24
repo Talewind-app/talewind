@@ -7,6 +7,9 @@
 //! When it goes faster, not everything is squeezed equally. Short sounds such as consonants carry the
 //! words and are lost first, so moments where the sound changes quickly get more time and long
 //! steady ones less. Within about a second it evens out to the chosen speed.
+//!
+//! The words can also be kept slower than the whole. Then pauses are shortened to make up for it, by
+//! as much as that takes but never to nothing, so a book with few pauses takes a little longer.
 
 use std::collections::VecDeque;
 use std::f32::consts::PI;
@@ -30,6 +33,17 @@ const LOWEST_HZ: f64 = 200.0;
 const HIGHEST_HZ: f64 = 8_000.0;
 /// Sound this far below the loudest around it counts as silence.
 const SILENCE_DB: f32 = 45.0;
+/// Sound this far below the voice is part of a pause. The voice's loudness is remembered through
+/// the pause, fading this much with every step.
+const PAUSE_DB: f32 = 30.0;
+const VOICE_FADE_DB: f32 = 0.03;
+/// Steps at both ends of a pause that aren't shortened, so words keep their beginnings and ends.
+/// It also takes a pause of more than twice this to shorten anything.
+const PAUSE_EDGE: usize = 5;
+/// The most a pause is shortened, compared with the words.
+const SHORTEST_PAUSE: f64 = 1.0 / 5.0;
+/// Pauses to come make up for at most this much. A long one after a stretch without any stays a pause.
+const MOST_OWED_SECS: f64 = 1.0;
 
 pub struct Stretch {
     channels: usize,
@@ -44,6 +58,7 @@ pub struct Stretch {
     mono: Vec<f32>,
     dropped: usize,
     received: usize,
+    finished: bool,
     /// Pieces laid down so far.
     pieces: usize,
     /// Where the piece before would go on, in input frames.
@@ -52,7 +67,8 @@ pub struct Stretch {
 }
 
 impl Stretch {
-    pub fn new(rate: usize, channels: usize, speed: f64) -> Self {
+    /// `words` is the speed of the words, at most `speed`.
+    pub fn new(rate: usize, channels: usize, speed: f64, words: f64) -> Self {
         let frames = |secs: f64| ((rate as f64 * secs) as usize).max(1);
         Stretch {
             channels,
@@ -60,11 +76,12 @@ impl Stretch {
             fade: frames(FADE_SECS),
             shift: frames(SHIFT_SECS),
             thin: (rate / COARSE_RATE).max(1),
-            pace: Pace::new(rate, speed),
+            pace: Pace::new(rate, speed, words.min(speed)),
             input: Vec::new(),
             mono: Vec::new(),
             dropped: 0,
             received: 0,
+            finished: false,
             pieces: 0,
             next: 0,
             output: Vec::new(),
@@ -78,12 +95,20 @@ impl Stretch {
         self.work();
     }
 
-    /// Plays out what's left, once there's no more input.
+    /// Plays out what's left, once there's no more input. It ends with the very end of the input, so
+    /// sound that goes on from there, at another speed for example, follows without a click.
     pub fn finish(&mut self) {
+        self.finished = true;
+        let last = self.received.saturating_sub(self.piece);
         // Silence after the end lets the last pieces through.
         self.add(&vec![0; (self.piece + self.fade + self.shift * 2 + self.pace.step * 4) * self.channels]);
         self.pace.update(&self.mono, self.dropped, true);
-        while self.pace.at(self.pieces * self.piece).is_some_and(|at| at < self.received) && self.lay_piece() {}
+        while self.pace.at(self.pieces * self.piece).is_some_and(|at| at < last) && self.lay_piece() {}
+        if self.received > self.dropped {
+            self.lay(last.max(self.dropped));
+            let beyond = self.next.saturating_sub(self.received) * self.channels;
+            self.output.truncate(self.output.len().saturating_sub(beyond));
+        }
     }
 
     /// The sound made since the last call.
@@ -93,6 +118,9 @@ impl Stretch {
 
     /// How many frames of the input the sound made so far stands for.
     pub fn consumed(&self) -> usize {
+        if self.finished {
+            return self.received;
+        }
         self.pace.at(self.pieces * self.piece).unwrap_or(self.next).min(self.received)
     }
 
@@ -119,7 +147,11 @@ impl Stretch {
         if (target + self.shift).max(self.next) + self.piece + self.fade > self.dropped + self.mono.len() {
             return false;
         }
-        let from = if self.pieces == 0 { 0 } else { self.best_match(target) };
+        self.lay(if self.pieces == 0 { 0 } else { self.best_match(target) });
+        true
+    }
+
+    fn lay(&mut self, from: usize) {
         let ch = self.channels;
         let (old, new) = ((self.next - self.dropped) * ch, (from - self.dropped) * ch);
         let fade = if from == self.next || self.pieces == 0 { 0 } else { self.fade };
@@ -133,7 +165,6 @@ impl Stretch {
         self.output.extend_from_slice(&self.input[new + fade * ch..new + self.piece * ch]);
         self.next = from + self.piece;
         self.pieces += 1;
-        true
     }
 
     /// The start near `target` whose sound is most like how the piece before goes on.
@@ -168,6 +199,7 @@ impl Stretch {
 /// Works out which moment of the recording belongs at each moment of the output.
 struct Pace {
     speed: f64,
+    words: f64,
     /// How much more time quick changes get. 0 squeezes everything equally.
     favor: f32,
     step: usize,
@@ -181,13 +213,20 @@ struct Pace {
     loudest: VecDeque<f32>,
     changes: VecDeque<f32>,
     weights: VecDeque<f32>,
+    quiet: VecDeque<bool>,
+    voice: f32,
+    /// Output frames that the words so far should have taken, with the pauses as they turned out.
+    due: f64,
+    /// Output frames that pauses still have to make up for, at most, and what was let go beyond that.
+    most_owed: f64,
+    forgiven: f64,
     /// Output frames at which each step of the input starts, from step `mapped_from` on.
     map: VecDeque<f64>,
     mapped_from: usize,
 }
 
 impl Pace {
-    fn new(rate: usize, speed: f64) -> Self {
+    fn new(rate: usize, speed: f64, words: f64) -> Self {
         let fft = Fft::new((rate as f64 * 0.020) as usize);
         let bin = |hz: f64| (hz * fft.size as f64 / rate as f64) as usize;
         let edges = (0..=BANDS)
@@ -195,7 +234,8 @@ impl Pace {
             .collect();
         Pace {
             speed,
-            favor: ((speed - 1.0) * 0.5).clamp(0.0, 0.5) as f32,
+            words,
+            favor: ((words - 1.0) * 0.5).clamp(0.0, 0.5) as f32,
             step: ((rate as f64 * STEP_SECS) as usize).max(1),
             fft,
             edges,
@@ -205,6 +245,11 @@ impl Pace {
             loudest: VecDeque::new(),
             changes: VecDeque::new(),
             weights: VecDeque::new(),
+            quiet: VecDeque::new(),
+            voice: f32::MIN,
+            due: 0.0,
+            most_owed: rate as f64 * MOST_OWED_SECS,
+            forgiven: 0.0,
             map: VecDeque::from([0.0]),
             mapped_from: 0,
         }
@@ -235,7 +280,10 @@ impl Pace {
         while self.looked * self.step + half < from + sound.len() {
             let middle = self.looked * self.step;
             let bands = self.fft.bands(|i| sound.get((middle + i).wrapping_sub(half + from)).copied().unwrap_or(0.0), &self.edges);
-            self.loudest.push_back(bands.iter().copied().fold(f32::MIN, f32::max));
+            let loudest = bands.iter().copied().fold(f32::MIN, f32::max);
+            self.voice = loudest.max(self.voice - VOICE_FADE_DB);
+            self.quiet.push_back(loudest < self.voice - PAUSE_DB);
+            self.loudest.push_back(loudest);
             self.bands.push_back(bands);
             self.looked += 1;
         }
@@ -257,11 +305,21 @@ impl Pace {
             let step = self.mapped_from + self.map.len() - 1;
             let i = step - self.first;
             let start = self.map[self.map.len() - 1];
+            let length = self.step as f64 / self.words;
+            if self.words < self.speed && around(&self.quiet, i, PAUSE_EDGE).all(|&q| q) {
+                let owed = start + length - ((step + 1) * self.step) as f64 / self.speed - self.forgiven;
+                let shorter = (length - owed.max(0.0)).max(length * SHORTEST_PAUSE);
+                self.due += shorter;
+                self.map.push_back(start + shorter);
+                continue;
+            }
             let share = (self.weights[i] / mean(around(&self.weights, i, AROUND))) as f64;
             // Whatever it's ahead or behind is made up over the next second.
-            let behind = (step * self.step) as f64 / self.speed - start;
-            let length = self.step as f64 / self.speed;
+            let behind = self.due - start;
+            self.due += length;
             self.map.push_back(start + (length * share + behind * STEP_SECS).max(length * 0.2));
+            let owed = self.due - ((step + 1) * self.step) as f64 / self.speed - self.forgiven;
+            self.forgiven += (owed - self.most_owed).max(0.0);
         }
     }
 
@@ -284,6 +342,7 @@ impl Pace {
             self.loudest.pop_front();
             self.changes.pop_front();
             self.weights.pop_front();
+            self.quiet.pop_front();
             self.first += 1;
         }
     }
@@ -352,9 +411,10 @@ pub struct SpeechStretch(Mutex<Stretch>);
 
 #[uniffi::export]
 impl SpeechStretch {
+    /// `words` is the speed of the words. When it's below `speed`, shorter pauses make up for it.
     #[uniffi::constructor]
-    pub fn new(sample_rate: u32, channels: u32, speed: f32) -> Self {
-        SpeechStretch(Mutex::new(Stretch::new(sample_rate as usize, channels.max(1) as usize, speed as f64)))
+    pub fn new(sample_rate: u32, channels: u32, speed: f32, words: f32) -> Self {
+        SpeechStretch(Mutex::new(Stretch::new(sample_rate as usize, channels.max(1) as usize, speed as f64, words as f64)))
     }
 
     /// Takes the next sound and gives what's ready to play, which can be nothing yet.
@@ -389,7 +449,7 @@ mod tests {
     const RATE: usize = 44_100;
 
     fn stretch(sound: &[i16], channels: usize, speed: f64, chunk: usize) -> Vec<i16> {
-        let mut s = Stretch::new(RATE, channels, speed);
+        let mut s = Stretch::new(RATE, channels, speed, speed);
         for part in sound.chunks(chunk * channels) {
             s.push(part);
         }
@@ -462,15 +522,53 @@ mod tests {
         // A steady tone with a short burst of hiss in it.
         let mut sound: Vec<i16> = (0..4 * RATE).map(|i| (8000.0 * (2.0 * PI * 150.0 * (i % RATE) as f32 / RATE as f32).sin()) as i16).collect();
         sound[2 * RATE..2 * RATE + 2000].copy_from_slice(&babble(1)[..2000]);
-        let mut pace = Pace::new(RATE, 3.0);
+        let mut pace = Pace::new(RATE, 3.0, 3.0);
         pace.update(&sound.iter().map(|&s| s as f32).collect::<Vec<_>>(), 0, true);
         let took = |step: usize| pace.map[step + 5] - pace.map[step];
         assert!(took(200) > 1.3 * took(130), "{} and {}", took(200), took(130));
     }
 
     #[test]
+    fn ends_where_the_next_sound_goes_on() {
+        let sound = babble(6);
+        for speed in [2.5, 3.0, 4.0] {
+            for frames in [10, 700, 100_000, 101_234, 200_001] {
+                let out = stretch(&sound[..frames], 1, speed, 4096);
+                assert_eq!(out[out.len() - 80.min(frames)..], sound[frames - 80.min(frames)..frames], "{frames} at {speed}x");
+            }
+        }
+    }
+
+    /// `voiced` and `silent` seconds in turn, played at 3x with the words at 2.5x.
+    fn with_pauses(voiced: f64, silent: f64) -> (f64, f64) {
+        let turn = ((voiced + silent) * RATE as f64) as usize;
+        let mut sound = babble(60);
+        for (i, s) in sound.iter_mut().enumerate() {
+            if i % turn >= (voiced * RATE as f64) as usize {
+                *s /= 500;
+            }
+        }
+        let mut s = Stretch::new(RATE, 1, 3.0, 2.5);
+        s.push(&sound);
+        s.finish();
+        let out = s.take();
+        let loud = out.chunks(441).filter(|c| c.iter().any(|s| s.abs() > 200)).count() as f64 * 441.0;
+        let speed = sound.len() as f64 / out.len() as f64;
+        (speed, 60.0 * voiced / (voiced + silent) / (loud / RATE as f64))
+    }
+
+    #[test]
+    fn shorter_pauses_make_up_for_slower_words() {
+        let (speed, words) = with_pauses(2.0, 1.0);
+        assert!((speed - 3.0).abs() < 0.08 && (words - 2.5).abs() < 0.12, "{speed}, words {words}");
+        // Too few pauses to get there: they're shortened, but not to nothing.
+        let (speed, words) = with_pauses(4.0, 0.5);
+        assert!(speed > 2.6 && speed < 2.95 && (words - 2.5).abs() < 0.12, "{speed}, words {words}");
+    }
+
+    #[test]
     fn keeps_little_in_memory() {
-        let mut s = Stretch::new(RATE, 1, 3.0);
+        let mut s = Stretch::new(RATE, 1, 3.0, 2.5);
         for part in babble(60).chunks(4096) {
             s.push(part);
             s.take();

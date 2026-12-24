@@ -30,7 +30,14 @@ class SpeechSpeed : AudioProcessorChain {
         return PlaybackParameters(speed)
     }
 
-    override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean) = false
+    /** At very high speeds: the words play slower than that, and shorter pauses make up for it. */
+    override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean {
+        stretcher.shortenPauses = skipSilenceEnabled
+        return skipSilenceEnabled
+    }
+
+    /** How fast the book really goes at this speed, once that's known. Any thread may ask. */
+    val realSpeed: Float? get() = stretcher.realSpeed
 
     override fun getMediaDuration(playoutDuration: Long) = when {
         stretcher.isActive -> stretcher.mediaDuration(playoutDuration)
@@ -40,8 +47,15 @@ class SpeechSpeed : AudioProcessorChain {
 
     override fun getSkippedOutputFrameCount() = 0L
 
-    private companion object {
-        const val FASTEST_FOR_SONIC = 2f
+    companion object {
+        private const val FASTEST_FOR_SONIC = 2f
+
+        /** Up to this speed, pauses keep their share of the time. */
+        const val CLEAR_WORDS = 2.5f
+        private const val MOST_FROM_PAUSES = 1.2f
+
+        /** The speed of the words when pauses are shortened: 2.5x at 3x. */
+        fun wordsAt(speed: Float) = maxOf(minOf(speed, CLEAR_WORDS), speed / MOST_FROM_PAUSES)
     }
 }
 
@@ -49,6 +63,13 @@ class SpeechSpeed : AudioProcessorChain {
 private class Stretcher : BaseAudioProcessor() {
     /** The player flushes this after every change, which is when it takes effect. */
     var speed = 1f
+    var shortenPauses = false
+
+    @Volatile
+    var realSpeed: Float? = null
+        private set
+    private var measuredSpeed = 1f
+    private var measuredWords = 1f
     private var stretch: SpeechStretch? = null
 
     /** Sound on its way to the core, in batches: calling it for every little buffer is slow enough to stutter. */
@@ -57,7 +78,9 @@ private class Stretcher : BaseAudioProcessor() {
     private var ending = false
     private var endToGive = false
     private var playedFrames = 0L
-    private var consumedFrames = 0L
+
+    /** Frames played and how far into the sound that was, for the last few seconds. */
+    private val places = ArrayDeque(listOf(0L to 0L))
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
@@ -68,10 +91,16 @@ private class Stretcher : BaseAudioProcessor() {
 
     override fun getDurationAfterProcessorApplied(durationUs: Long) = if (isActive) (durationUs / speed.toDouble()).toLong() else durationUs
 
-    /** How much of the book went by in that much playing, going by what was really played so far. */
+    /** How much of the book went by in that much playing, in microseconds. Pauses and words don't go equally fast. */
     fun mediaDuration(playoutDuration: Long): Long {
-        val enough = playedFrames >= MIN_FRAMES_TO_MEASURE
-        return (playoutDuration * if (enough) consumedFrames.toDouble() / playedFrames else speed.toDouble()).toLong()
+        val rate = inputAudioFormat.sampleRate.toDouble()
+        val played = playoutDuration * rate / C.MICROS_PER_SECOND
+        val after = places.indexOfFirst { it.first > played }
+        if (after < 0) return ((places.last().second + (played - places.last().first) * speed) * C.MICROS_PER_SECOND / rate).toLong()
+        if (after == 0) return (playoutDuration * speed.toDouble()).toLong()
+        val (fromPlayed, from) = places[after - 1]
+        val (toPlayed, to) = places[after]
+        return ((from + (to - from) * (played - fromPlayed) / (toPlayed - fromPlayed)) * C.MICROS_PER_SECOND / rate).toLong()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -105,19 +134,27 @@ private class Stretcher : BaseAudioProcessor() {
 
     private fun give(from: SpeechStretch, sound: ByteArray) {
         playedFrames += sound.size / outputAudioFormat.bytesPerFrame
-        consumedFrames = from.consumedFrames().toLong()
+        val consumed = from.consumedFrames().toLong()
+        if (sound.isNotEmpty()) places.addLast(playedFrames to consumed)
+        while (places.size > 2 && places[1].first < playedFrames - KEEP_PLACES_SECS * outputAudioFormat.sampleRate) places.removeFirst()
+        if (playedFrames > MEASURE_AFTER_SECS * outputAudioFormat.sampleRate) realSpeed = consumed.toFloat() / playedFrames
         if (sound.isNotEmpty()) replaceOutputBuffer(sound.size).put(sound).flip()
     }
 
     override fun onFlush() {
         stretch?.close()
-        stretch = if (isActive) SpeechStretch(inputAudioFormat.sampleRate.toUInt(), inputAudioFormat.channelCount.toUInt(), speed) else null
+        val words = if (shortenPauses) SpeechSpeed.wordsAt(speed) else speed
+        stretch = if (isActive) SpeechStretch(inputAudioFormat.sampleRate.toUInt(), inputAudioFormat.channelCount.toUInt(), speed, words) else null
         batch = if (isActive) ByteArray(inputAudioFormat.sampleRate / BATCHES_PER_SEC * inputAudioFormat.bytesPerFrame) else ByteArray(0)
         waiting = 0
         ending = false
         endToGive = false
         playedFrames = 0
-        consumedFrames = 0
+        places.clear()
+        places.addLast(0L to 0L)
+        if (speed != measuredSpeed || words != measuredWords) realSpeed = null
+        measuredSpeed = speed
+        measuredWords = words
     }
 
     override fun onReset() {
@@ -128,6 +165,7 @@ private class Stretcher : BaseAudioProcessor() {
 
     private companion object {
         const val BATCHES_PER_SEC = 4
-        const val MIN_FRAMES_TO_MEASURE = 1024
+        const val KEEP_PLACES_SECS = 10
+        const val MEASURE_AFTER_SECS = 20
     }
 }
