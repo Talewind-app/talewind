@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
         talewind.onScreen = true
         vm.syncWithServers()
         talewind.linked.check(asked = false)
+        Genres.look(talewind)
     }
 
     override fun onStop() {

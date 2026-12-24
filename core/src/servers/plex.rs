@@ -271,6 +271,12 @@ fn load(c: &ServerClient, item_id: &str, timeout: Duration) -> Result<Vec<Track>
     Ok(tracks)
 }
 
+pub(super) fn genres(c: &ServerClient, item_id: &str) -> Result<Vec<String>> {
+    let v = c.get(&format!("/library/metadata/{}", key_on(c, item_id)?))?;
+    let album = &v["MediaContainer"]["Metadata"][0];
+    Ok([&album["Genre"], &album["Style"]].iter().filter_map(|l| l.as_array()).flatten().filter_map(|g| text(&g["tag"])).collect())
+}
+
 pub(super) fn tracks(c: &ServerClient, item_id: &str) -> Result<Vec<ServerTrack>> {
     let found = load(c, item_id, TIMEOUT)?;
     let base = c.server_url();

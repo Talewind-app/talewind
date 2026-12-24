@@ -156,6 +156,12 @@ fn expanded(c: &ServerClient, item: &str) -> Result<Value> {
     c.get(&format!("/api/items/{}?expanded=1", encode(item)))
 }
 
+pub(super) fn genres(c: &ServerClient, item: &str) -> Result<Vec<String>> {
+    let v = expanded(c, item)?;
+    // Tags are often a genre too, and other ones are left out later.
+    Ok([&v["media"]["metadata"]["genres"], &v["media"]["tags"]].iter().filter_map(|l| l.as_array()).flatten().filter_map(text).collect())
+}
+
 pub(super) fn tracks(c: &ServerClient, item: &str) -> Result<Vec<ServerTrack>> {
     let v = expanded(c, item)?;
     let base = c.server_url();

@@ -222,7 +222,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadFromServer(kind: ServerKind, item: ServerItem) = getApplication<TalewindApp>().downloads.request(add(kind, item).id)
 
     private fun add(kind: ServerKind, item: ServerItem): Book =
-        lib.addRemoteBook(kind, item.id, item.title, item.author, item.durationSecs).also { refresh() }
+        lib.addRemoteBook(kind, item.id, item.title, item.author, item.durationSecs).also {
+            refresh()
+            Genres.look(getApplication())
+        }
 
     fun play(book: Book) {
         val c = controller ?: return

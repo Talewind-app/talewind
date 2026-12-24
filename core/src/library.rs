@@ -124,6 +124,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         ("sync_pending", "INTEGER NOT NULL DEFAULT 0"),
         ("last_synced_at", "INTEGER"),
         ("cloud", "INTEGER NOT NULL DEFAULT 0"),
+        ("genre", "TEXT"),
+        ("genre_from", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         let exists: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info('books') WHERE name = ?1)", [name], |r| r.get(0))?;
         if !exists {
@@ -157,6 +159,7 @@ impl BookLibrary {
         conn.execute_batch(crate::linked::SCHEMA)?;
         conn.execute_batch(crate::history::SCHEMA)?;
         migrate(&conn)?;
+        crate::goals::prepare(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 

@@ -61,7 +61,7 @@ private val filterNames = listOf(
 )
 
 /** What the library screen is asking about. */
-private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete }
+private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete, Genre }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -138,6 +138,9 @@ fun LibraryScreen(
                 if (ui.linked.isNotEmpty()) FolderMenu(ui.linked, library)
                 filterNames.forEach { (f, name) -> FilterChip(selected = ui.filter == f, onClick = { library.filter(f) }, label = { Text(name) }) }
             }
+            // Not while listening, and each book only once.
+            val unknown = ui.askAbout?.takeIf { !playing.isPlaying && ui.whole && !ui.selecting }
+            if (unknown != null) AskGenre(unknown, library)
             if (ui.shelf.books.isEmpty() && ui.shelf.folders.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val plain = ui.query.isNullOrBlank() && ui.filter == BookFilter.ALL
@@ -195,6 +198,20 @@ fun LibraryScreen(
     }
     if (askCloud) CloudFolderDialog(onDone = { askCloud = false }, onPick = tree::launch)
     ask?.let { Question(it, ui, library, onDone = { ask = null }) }
+}
+
+@Composable
+private fun AskGenre(book: Book, library: LibraryViewModel) {
+    var choosing by remember(book.id) { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text("What type of book is “${book.title}”?", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), style = MaterialTheme.typography.titleSmall)
+        Text("Your listening stats show the types of books you listen to.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.align(Alignment.End).padding(horizontal = 8.dp)) {
+            TextButton(onClick = { library.setGenre(listOf(book.id), null) }) { Text("Skip") }
+            TextButton(onClick = { choosing = true }) { Text("Choose") }
+        }
+    }
+    if (choosing) GenreDialog(book.title, onDone = { choosing = false }) { library.setGenre(listOf(book.id), it) }
 }
 
 @Composable
@@ -286,6 +303,7 @@ private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) 
                         MenuItem("Jump to start", Icons.Default.RestartAlt, onClick = then { library.jumpToStart() })
                     }
                     if (count == 1) MenuItem("Edit details", Icons.Default.Edit, onClick = then { onAsk(Ask.Rename) })
+                    if (ui.folders.isEmpty()) MenuItem("Type of book", Icons.Default.Category, onClick = then { onAsk(Ask.Genre) })
                     MenuItem("Put in a new folder", Icons.Default.CreateNewFolder, onClick = then { onAsk(Ask.FolderForSelection) })
                     if (ui.books.size > 1 && ui.folders.isEmpty() && ui.selectedBooks.none { it.downloadable }) {
                         MenuItem("Combine into one book", Icons.Default.MergeType, onClick = then { onAsk(Ask.Combine) })
@@ -307,6 +325,10 @@ private fun Question(ask: Ask, ui: LibraryUi, library: LibraryViewModel, onDone:
             "Combine into one book", "Title", ui.selectedBooks.firstOrNull()?.title.orEmpty(), "Combine", onDone,
             note = "They play in the order shown in the list, each as its own chapter.",
         ) { title, _ -> library.combine(title) }
+        Ask.Genre -> {
+            val books = remember { ui.books.toList() }
+            GenreDialog(ui.selectedBooks.singleOrNull()?.title ?: "Type of these ${books.size} books", onDone) { library.setGenre(books, it) }
+        }
         Ask.Rename -> {
             val book = ui.selectedBooks.firstOrNull()
             val folder = ui.selectedFolders.firstOrNull()

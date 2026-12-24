@@ -177,6 +177,7 @@ class LinkedFolders(private val app: TalewindApp) {
         _progress.value = null
         _folders.value = lib.linkedFolders()
         if (found > 0 || asked) app.libraryChanged()
+        if (found > 0) Genres.look(app)
         if (stopped) {
             message.value = "Stopped. “Check for new books” in the settings finds the rest."
         } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else (if (found == 1) "Added 1 book." else "Added $found books.") + if (shelves().isNotEmpty()) " Find them under “Folders”." else ""

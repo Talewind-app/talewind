@@ -33,6 +33,8 @@ data class LibraryUi(
     val folders: Set<Long> = emptySet(),
     /** Files read so far while importing. */
     val importing: Int? = null,
+    /** Listened to for a while, and nothing says what type of book it is. */
+    val askAbout: Book? = null,
 ) {
     /** Selected books, in the order shown. */
     val selectedBooks: List<Book> get() = shelf.books.filter { it.id in books }
@@ -70,7 +72,7 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
         }
         val books = shelf.books.mapTo(HashSet()) { it.id }
         val folders = shelf.folders.mapTo(HashSet()) { it.id }
-        _ui.value = s.copy(folder = folder, sort = sort, shelf = shelf, linked = linked, books = s.books intersect books, folders = s.folders intersect folders)
+        _ui.value = s.copy(folder = folder, sort = sort, shelf = shelf, linked = linked, askAbout = lib.bookToAskAbout(), books = s.books intersect books, folders = s.folders intersect folders)
     }
 
     private fun changed() = app.talewind.libraryChanged()
@@ -142,6 +144,7 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
                 runCatching { work(folder) { n -> _ui.update { it.copy(importing = n) } } }.getOrNull()
             }
             _ui.update { it.copy(importing = null) }
+            Genres.look(app.talewind)
             if (count == null) message.value = "Couldn't read all of the files."
             if (count == 0) message.value = "No audio files found."
             changed()
@@ -192,6 +195,13 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
             ids.forEach { id -> runCatching { lib.book(id)?.let(app.talewind.servers::clientFor)?.pushProgress(lib, id) } }
             changed()
         }
+    }
+
+    /** The type of these books. Null keeps Talewind from asking again. */
+    fun setGenre(books: List<Long>, genre: String?) {
+        lib.setGenre(books, genre)
+        clearSelection()
+        changed()
     }
 
     fun rename(book: Book, title: String, author: String) {

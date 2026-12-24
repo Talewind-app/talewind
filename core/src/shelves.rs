@@ -384,6 +384,9 @@ impl BookLibrary {
     pub fn set_finished(&self, books: &[i64], finished: bool, now_epoch: i64) -> Result<(), LibraryError> {
         let c = self.conn();
         for b in books {
+            if !finished {
+                crate::goals::take_back_finish(&c, *b)?;
+            }
             // A server only takes "unfinished" as a changed position, so a server book steps back a second.
             c.execute(
                 "UPDATE books SET finished = ?2,
@@ -500,6 +503,7 @@ impl BookLibrary {
         for (b, offset) in parts.iter().zip(&offsets) {
             tx.execute("UPDATE bookmarks SET book_id = ?2, time = time + ?3 WHERE book_id = ?1", params![b.id, id, offset])?;
             crate::history::move_to_joined(&tx, b.id, id, *offset)?;
+            crate::goals::forget_part(&tx, b.id, id)?;
             tx.execute("DELETE FROM books WHERE id = ?1", [b.id])?;
         }
         let book = get_book(&tx, id)?;
@@ -526,7 +530,10 @@ impl BookLibrary {
                 params![f.title, book.author, f.uri, f.duration_secs, position, book.speed, heard, book.last_played_at.filter(|_| position > 0.0 && !heard)],
             )?;
             let part: i64 = tx.query_row("SELECT id FROM books WHERE uri = ?1", [&f.uri], |r| r.get(0))?;
-            tx.execute("UPDATE books SET folder_id = ?2 WHERE id = ?1", params![part, folder])?;
+            tx.execute(
+                "UPDATE books SET folder_id = ?2, (genre, genre_from) = (SELECT genre, genre_from FROM books WHERE id = ?3) WHERE id = ?1",
+                params![part, folder, id],
+            )?;
             if f.chapters.len() > 1 {
                 write_chapters(&tx, part, &f.chapters)?;
             }
