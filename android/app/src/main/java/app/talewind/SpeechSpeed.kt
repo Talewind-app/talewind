@@ -54,6 +54,7 @@ private class Stretcher : BaseAudioProcessor() {
     /** Sound on its way to the core, in batches: calling it for every little buffer is slow enough to stutter. */
     private var batch = ByteArray(0)
     private var waiting = 0
+    private var ending = false
     private var endToGive = false
     private var playedFrames = 0L
     private var consumedFrames = 0L
@@ -81,8 +82,10 @@ private class Stretcher : BaseAudioProcessor() {
         if (waiting == batch.size) stretch?.let { give(it, pushBatch(it)) }
     }
 
+    /** Media3 can call this again and again until the end came out. */
     override fun onQueueEndOfStream() {
-        endToGive = stretch != null
+        if (!ending) endToGive = stretch != null
+        ending = true
     }
 
     /** The end waits until it's asked for: until then the player may still be reading from the buffer it would go in. */
@@ -111,6 +114,7 @@ private class Stretcher : BaseAudioProcessor() {
         stretch = if (isActive) SpeechStretch(inputAudioFormat.sampleRate.toUInt(), inputAudioFormat.channelCount.toUInt(), speed) else null
         batch = if (isActive) ByteArray(inputAudioFormat.sampleRate / BATCHES_PER_SEC * inputAudioFormat.bytesPerFrame) else ByteArray(0)
         waiting = 0
+        ending = false
         endToGive = false
         playedFrames = 0
         consumedFrames = 0
