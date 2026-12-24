@@ -24,7 +24,7 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
+fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenStats: () -> Unit) {
     val app = LocalContext.current.talewind
     val settings = app.settings
     val p by settings.prefs.collectAsState()
@@ -39,6 +39,12 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
+            ListItem(
+                modifier = Modifier.clickable(onClick = onOpenStats),
+                headlineContent = { Text("Listening stats") },
+                supportingContent = { Text("How long you've listened, by day and by book.") },
+            )
+
             Heading("Library folders")
             LinkedFolderSettings()
 
