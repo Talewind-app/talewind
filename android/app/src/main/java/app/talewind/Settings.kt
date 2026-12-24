@@ -51,6 +51,10 @@ data class Prefs(
     val remainingTime: Boolean = true,
     val keepScreenOn: Boolean = false,
     val openPlayerOnLaunch: Boolean = false,
+    /** Off, video files only sound. */
+    val showVideo: Boolean = true,
+    /** Video goes on in a small window over other apps. */
+    val smallWindow: Boolean = false,
     /** Keep a server book on the phone once it's played. */
     val autoDownload: Boolean = true,
     val downloadOnWifiOnly: Boolean = true,
@@ -91,6 +95,7 @@ class Settings(context: Context) {
             .putBoolean("sleepChime", p.sleepChime).putBoolean("sleepBuzz", p.sleepBuzz).putInt("sleepRewind", p.sleepRewindSecs)
             .putBoolean("chapterContext", p.chapterContext).putBoolean("remainingTime", p.remainingTime)
             .putBoolean("keepScreenOn", p.keepScreenOn).putBoolean("openPlayer", p.openPlayerOnLaunch)
+            .putBoolean("showVideo", p.showVideo).putBoolean("smallWindow", p.smallWindow)
             .putBoolean("autoDownload", p.autoDownload).putBoolean("wifiOnly", p.downloadOnWifiOnly)
             .putString("theme", p.theme.name).putString("colors", p.colors.name).putBoolean("grid", p.grid)
             .putInt("dailyGoal", p.dailyGoalMins).putInt("yearlyGoal", p.yearlyGoalBooks)
@@ -127,6 +132,8 @@ class Settings(context: Context) {
             remainingTime = store.getBoolean("remainingTime", d.remainingTime),
             keepScreenOn = store.getBoolean("keepScreenOn", d.keepScreenOn),
             openPlayerOnLaunch = store.getBoolean("openPlayer", d.openPlayerOnLaunch),
+            showVideo = store.getBoolean("showVideo", d.showVideo),
+            smallWindow = store.getBoolean("smallWindow", d.smallWindow),
             autoDownload = store.getBoolean("autoDownload", d.autoDownload),
             downloadOnWifiOnly = store.getBoolean("wifiOnly", d.downloadOnWifiOnly),
             theme = ThemeChoice.entries.find { it.name == store.getString("theme", null) } ?: d.theme,

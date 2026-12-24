@@ -73,7 +73,7 @@ fun PlayerBar(vm: PlayerViewModel, ui: PlayerUi) {
 
 /** A ring around it means the book is starting. Pressing it then calls that off. */
 @Composable
-private fun PlayPauseIcon(ui: PlayerUi, size: Dp) {
+fun PlayPauseIcon(ui: PlayerUi, size: Dp) {
     Box(contentAlignment = Alignment.Center) {
         Icon(
             if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -92,6 +92,10 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
     val book = ui.book ?: return
     var panel by remember { mutableStateOf<Panel?>(null) }
     var noteFor by remember { mutableStateOf<Bookmark?>(null) }
+    val video = ui.videoAspect?.takeIf { prefs.showVideo }
+    val fullScreen by vm.fullScreen.collectAsState()
+    if (video != null) SmallWindowOnLeaving(prefs.smallWindow && ui.isPlaying, video)
+    if (video != null && fullScreen) return FullScreenVideo(vm, ui, prefs, video)
     val close = { vm.showPlayer.value = false }
     BackHandler(onBack = close)
     val view = LocalView.current
@@ -116,12 +120,12 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
         BoxWithConstraints(Modifier.padding(pad).fillMaxSize().padding(horizontal = 24.dp)) {
             if (maxWidth > maxHeight) {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Artwork(ui, Modifier.weight(1f).fillMaxHeight())
+                    Artwork(vm, ui, video, Modifier.weight(1f).fillMaxHeight())
                     Column(Modifier.weight(1.2f).verticalScroll(rememberScrollState())) { Details(vm, ui, prefs, onPanel = { panel = it }) }
                 }
             } else {
                 Column {
-                    Artwork(ui, Modifier.weight(1f).fillMaxWidth())
+                    Artwork(vm, ui, video, Modifier.weight(1f).fillMaxWidth())
                     Details(vm, ui, prefs, onPanel = { panel = it })
                 }
             }
@@ -147,9 +151,9 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
 }
 
 @Composable
-private fun Artwork(ui: PlayerUi, modifier: Modifier) {
+private fun Artwork(vm: PlayerViewModel, ui: PlayerUi, video: Float?, modifier: Modifier) {
     Box(modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-        ui.book?.let { Cover(it, Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp))) }
+        if (video != null) VideoArtwork(vm, ui, video) else ui.book?.let { Cover(it, Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp))) }
     }
 }
 
@@ -193,7 +197,7 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
 
 /** The slider and times, over the chapter or the whole book as the person chose. */
 @Composable
-private fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs) {
+fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onMove: () -> Unit = {}) {
     val chapter = ui.chapter?.let(ui.chapters::getOrNull)?.takeIf { prefs.chapterContext && it.duration > 0 }
     val start = chapter?.start ?: 0.0
     val length = (chapter?.duration ?: ui.durationSecs).coerceAtLeast(1.0)
@@ -202,7 +206,7 @@ private fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs) {
     val at = held?.toDouble() ?: (ui.positionSecs - start).coerceIn(0.0, length)
     Slider(
         value = at.toFloat(),
-        onValueChange = { held = it },
+        onValueChange = { held = it; onMove() },
         onValueChangeFinished = { held?.let { vm.jumpTo(start + it.toDouble().coerceAtMost(length - 0.05)) }; held = null },
         valueRange = 0f..length.toFloat(),
         modifier = Modifier.semantics {
@@ -224,7 +228,7 @@ private fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs) {
 
 /** Skips by the person's own interval, which the icon shows. */
 @Composable
-private fun SkipButton(forward: Boolean, onClick: () -> Unit, big: Boolean = false) {
+fun SkipButton(forward: Boolean, onClick: () -> Unit, big: Boolean = false) {
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     val secs = if (forward) prefs.skipForwardSecs else prefs.skipBackSecs
     val icon = when (secs) {

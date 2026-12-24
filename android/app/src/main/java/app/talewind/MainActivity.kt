@@ -73,6 +73,10 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     var screen by rememberSaveable { mutableStateOf(Screen.Library) }
     val showPlayer by vm.showPlayer.collectAsState()
     val app = LocalContext.current.talewind
+    if (inSmallWindow(vm)) {
+        val ui by vm.ui.collectAsState()
+        return SmallWindow(vm, ui)
+    }
     for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message, app.opened.message)) {
         val message by source.collectAsState()
         LaunchedEffect(message) {

@@ -2,6 +2,7 @@ package app.talewind
 
 import android.app.Application
 import android.content.ComponentName
+import android.view.SurfaceView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -50,6 +51,8 @@ data class PlayerUi(
     /** How fast the book has really been going lately, for the time left. */
     val realSpeed: Float = 1f,
     val sleep: SleepTimer = SleepTimer.Off,
+    /** How wide the video is for its height; null for a book without video. */
+    val videoAspect: Float? = null,
 )
 
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
@@ -64,6 +67,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The full player covers the screen. */
     val showPlayer = MutableStateFlow(false)
+    /** A video covers even the player. */
+    val fullScreen = MutableStateFlow(false)
     private var controller: MediaController? = null
 
     /** Asked for before the player was there. */
@@ -127,7 +132,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         val going = c.playWhenReady && c.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
         val starting = loading || going && c.playbackState == Player.STATE_BUFFERING
-        _ui.value = _ui.value.copy(isPlaying = starting || going && c.playbackState == Player.STATE_READY, isStarting = starting)
+        val video = if (c.currentMediaItem?.bookId == _ui.value.book?.id) c.currentTracks.videoAspect() else null
+        _ui.value = _ui.value.copy(isPlaying = starting || going && c.playbackState == Player.STATE_READY, isStarting = starting, videoAspect = video)
     }
 
     private fun whyNotPlayed(error: PlaybackException) = when {
@@ -301,6 +307,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             _ui.value.book?.let(::play)
         }
     }
+
+    fun pause() { controller?.pause() }
+    fun showVideoOn(view: SurfaceView) { controller?.setVideoSurfaceView(view) }
+
+    /** Does nothing if the video has moved on to another view. */
+    fun stopVideoOn(view: SurfaceView) { controller?.clearVideoSurfaceView(view) }
 
     fun skipBack() = move { it - settings.now.skipBackSecs }
     fun skipForward() = move { it + settings.now.skipForwardSecs }
