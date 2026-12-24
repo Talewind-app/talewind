@@ -9,7 +9,8 @@ use crate::Chapter;
 pub enum SleepTimer {
     Off,
     Countdown { remaining_secs: u32 },
-    EndOfChapter,
+    /// Stops when this many chapters have ended.
+    EndOfChapters { count: u32 },
 }
 
 impl SleepTimer {
@@ -50,12 +51,18 @@ pub fn sleep_volume(left_secs: f64, fade_secs: f64) -> f32 {
     (left_secs / fade_secs).max(0.05) as f32
 }
 
-/// Where the end-of-chapter timer stops: the first chapter end after `position_secs`, leaving out the
-/// one at `skipped_secs` that the person asked to play on past. None in the last chapter, which ends
-/// with the book.
+/// Where an end-of-chapter timer stops: the `count`th chapter end after `position_secs`. None when
+/// that's the end of the book or past it, because the book stops there by itself.
 #[uniffi::export]
-pub fn sleep_chapter_end(chapters: &[Chapter], position_secs: f64, skipped_secs: Option<f64>) -> Option<f64> {
-    chapters.iter().map(|c| c.start).find(|&s| s > position_secs && skipped_secs.is_none_or(|k| (s - k).abs() > 0.05))
+pub fn sleep_chapter_end(chapters: &[Chapter], position_secs: f64, count: u32) -> Option<f64> {
+    chapters.iter().map(|c| c.start).filter(|&s| s > position_secs).nth(count.max(1) as usize - 1)
+}
+
+/// How many chapters end until the timer stops, for a stop from [`sleep_chapter_end`].
+#[uniffi::export]
+pub fn sleep_chapters_left(chapters: &[Chapter], position_secs: f64, stop_secs: Option<f64>) -> u32 {
+    let ends = chapters.iter().filter(|c| c.start > position_secs && stop_secs.is_none_or(|at| c.start < at)).count();
+    ends as u32 + 1
 }
 
 /// Whether an hour of the day falls in the hours the timer starts by itself, which may go past
@@ -148,14 +155,19 @@ mod tests {
     }
 
     #[test]
-    fn stops_at_the_chapter_end_or_the_one_after() {
+    fn stops_after_as_many_chapters_as_asked() {
         let chapters: Vec<Chapter> =
             [0.0, 100.0, 200.0].map(|start| Chapter { title: String::new(), start, duration: 100.0 }).into();
-        assert_eq!(sleep_chapter_end(&chapters, 95.0, None), Some(100.0));
-        assert_eq!(sleep_chapter_end(&chapters, 95.0, Some(100.0)), Some(200.0));
-        assert_eq!(sleep_chapter_end(&chapters, 150.0, Some(100.0)), Some(200.0));
-        assert_eq!(sleep_chapter_end(&chapters, 195.0, Some(200.0)), None);
-        assert_eq!(sleep_chapter_end(&chapters, 250.0, None), None);
+        assert_eq!(sleep_chapter_end(&chapters, 95.0, 1), Some(100.0));
+        assert_eq!(sleep_chapter_end(&chapters, 95.0, 2), Some(200.0));
+        assert_eq!(sleep_chapter_end(&chapters, 95.0, 3), None);
+        assert_eq!(sleep_chapter_end(&chapters, 100.0, 1), Some(200.0));
+        assert_eq!(sleep_chapter_end(&chapters, 250.0, 1), None);
+
+        assert_eq!(sleep_chapters_left(&chapters, 95.0, Some(200.0)), 2);
+        assert_eq!(sleep_chapters_left(&chapters, 100.0, Some(200.0)), 1);
+        assert_eq!(sleep_chapters_left(&chapters, 95.0, None), 3);
+        assert_eq!(sleep_chapters_left(&chapters, 250.0, None), 1);
     }
 
     #[test]

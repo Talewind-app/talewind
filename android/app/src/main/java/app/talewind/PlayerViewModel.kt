@@ -376,13 +376,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         _ui.value = _ui.value.copy(speed = speed)
     }
 
-    /** `choice` is minutes, [Prefs.END_OF_CHAPTER], or null for off. */
+    /** `choice` is minutes, a number of chapters as [Prefs.END_OF_CHAPTER] times that, or null for off. */
     fun setSleep(choice: Int?) {
-        getApplication<TalewindApp>().sleep.value = when (choice) {
-            null -> SleepTimer.Off
-            Prefs.END_OF_CHAPTER -> SleepTimer.EndOfChapter
-            else -> SleepTimer.Countdown((choice * 60).toUInt())
-        }
+        getApplication<TalewindApp>().sleep.value = if (choice == null) SleepTimer.Off else sleepTimerFor(choice)
         if (choice != null) settings.update { it.copy(lastSleep = choice) }
     }
 

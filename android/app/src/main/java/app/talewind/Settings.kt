@@ -44,7 +44,7 @@ data class Prefs(
     val sleepBuzz: Boolean = true,
     /** How far to step back once a timed sleep timer has stopped the book. */
     val sleepRewindSecs: Int = 0,
-    /** Minutes, [END_OF_CHAPTER], or 0 when no timer was ever set. */
+    /** Minutes, a number of chapters as [END_OF_CHAPTER] times that, or 0 when no timer was ever set. */
     val lastSleep: Int = 0,
     /** The player's slider and times cover the chapter instead of the whole book. */
     val chapterContext: Boolean = true,

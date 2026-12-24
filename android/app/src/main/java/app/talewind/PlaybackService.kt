@@ -514,7 +514,7 @@ class PlaybackService : MediaLibraryService() {
             if (player.mediaItemCount == 0) return player.pause()
             savePlace(send = true)
             talewind.libraryChanged()
-            val sleeping = talewind.sleep.value == SleepTimer.EndOfChapter
+            val sleeping = talewind.sleep.value is SleepTimer.EndOfChapters
             if (sleeping) talewind.sleep.value = SleepTimer.Off
             // The book is over, but the player would start by itself on whatever is loaded next.
             if (sleeping || !settings.now.autoplay) player.pause() else playNext()

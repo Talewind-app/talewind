@@ -3,6 +3,7 @@ package app.talewind
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -355,6 +356,8 @@ private fun SpeedPanel(vm: PlayerViewModel, ui: PlayerUi) {
     if (showSupporter) SupporterDialog(onDismiss = { showSupporter = false })
 }
 
+private const val MOST_SLEEP_CHAPTERS = 10
+
 @Composable
 private fun SleepPanel(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
     var custom by remember { mutableStateOf("") }
@@ -367,6 +370,13 @@ private fun SleepPanel(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
         }
         if (ui.sleep != SleepTimer.Off) TextButton(onClick = { pick(null) }) { Text("Turn off") }
         TextButton(onClick = { pick(Prefs.END_OF_CHAPTER) }) { Text(if (ui.chapters.size > 1) "End of chapter" else "End of book") }
+        val several = 2..minOf(ui.chapters.size - (ui.chapter ?: 0), MOST_SLEEP_CHAPTERS)
+        if (!several.isEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Text("After", style = MaterialTheme.typography.labelLarge)
+                several.forEach { n -> FilterChip(selected = ui.sleep == SleepTimer.EndOfChapters(n.toUInt()), onClick = { pick(Prefs.END_OF_CHAPTER * n) }, label = { Text("$n chapters") }) }
+            }
+        }
         listOf(5, 10, 15, 30, 45, 60).forEach { m -> TextButton(onClick = { pick(m) }) { Text(if (m == 60) "1 hour" else "$m minutes") } }
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -397,13 +407,13 @@ fun speedText(s: Float) = "%.2f".format(s).trimEnd('0').trimEnd('.', ',') + "×"
 
 private fun sleepText(s: SleepTimer) = when (s) {
     is SleepTimer.Countdown -> clock(s.remainingSecs.toDouble())
-    SleepTimer.EndOfChapter -> "Chapter"
+    is SleepTimer.EndOfChapters -> if (s.count > 1u) "${s.count} chapters" else "Chapter"
     SleepTimer.Off -> null
 }
 
 private fun sleepLabel(s: SleepTimer) = when (s) {
     is SleepTimer.Countdown -> "Sleep timer, ${s.remainingSecs.toInt() / 60 + 1} minutes left"
-    SleepTimer.EndOfChapter -> "Sleep timer, end of chapter"
+    is SleepTimer.EndOfChapters -> if (s.count > 1u) "Sleep timer, after ${s.count} chapters" else "Sleep timer, end of chapter"
     SleepTimer.Off -> "Sleep timer"
 }
 
