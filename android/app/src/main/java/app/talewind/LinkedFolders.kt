@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import uniffi.talewind_core.AudioFile
 import uniffi.talewind_core.Folder
 import uniffi.talewind_core.LinkedFolder
+import uniffi.talewind_core.NamedFile
 import uniffi.talewind_core.SeenEntry
 import uniffi.talewind_core.isOneBook
 import uniffi.talewind_core.isOneBookByName
@@ -225,6 +226,10 @@ class LinkedFolders(private val app: TalewindApp) {
                 addBooks(dir, audio, image, around, if (folders.isEmpty()) null else place, place)
                 lib.markSeen(link.id, audio.map { SeenEntry(it.uri.toString(), null) })
             }
+            if (audio.isNotEmpty()) {
+                val pdfs = children.filter { it.mime == "application/pdf" || it.name.endsWith(".pdf", ignoreCase = true) }
+                if (pdfs.isNotEmpty()) lib.notePdfsBeside(audio.map { it.named() }, pdfs.map { it.named() })
+            }
             // Most of the time goes into waiting for answers, so a few folders are asked for together.
             for (some in folders.chunked(AT_ONCE)) {
                 val inside = coroutineScope { some.map { async { children(it) } }.awaitAll() }
@@ -324,6 +329,7 @@ class LinkedFolders(private val app: TalewindApp) {
     }
 
     private class Doc(val uri: Uri, val id: String, val name: String, val mime: String) {
+        fun named() = NamedFile(uri.toString(), name)
         fun unread() = AudioFile(uri.toString(), name.substringBeforeLast('.'), 0.0, emptyList())
     }
 

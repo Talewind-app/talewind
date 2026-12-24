@@ -94,8 +94,10 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         vm.showPlayer.value = true
         vm.play(book)
     }
+    val pdf by app.pdfs.open.collectAsState()
     val toLibrary = { screen = Screen.Library }
     when {
+        pdf != null -> pdf?.let { PdfScreen(it) }
         showPlayer -> PlayerScreen(vm, snackbar)
         screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
         screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage })

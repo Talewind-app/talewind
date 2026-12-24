@@ -504,6 +504,7 @@ impl BookLibrary {
             tx.execute("UPDATE bookmarks SET book_id = ?2, time = time + ?3 WHERE book_id = ?1", params![b.id, id, offset])?;
             crate::history::move_to_joined(&tx, b.id, id, *offset)?;
             crate::goals::forget_part(&tx, b.id, id)?;
+            crate::pdfs::copy_to(&tx, b.id, id)?;
             tx.execute("DELETE FROM books WHERE id = ?1", [b.id])?;
         }
         let book = get_book(&tx, id)?;
@@ -541,6 +542,9 @@ impl BookLibrary {
                 "UPDATE bookmarks SET book_id = ?2, time = MAX(time - ?3, 0) WHERE book_id = ?1 AND (time < ?4 OR ?5)",
                 params![id, part, start, end, i == files.len() - 1],
             )?;
+            if i == 0 {
+                crate::pdfs::copy_to(&tx, id, part)?;
+            }
             crate::history::move_to_part(&tx, id, part, start, end, i == files.len() - 1)?;
             start = end;
         }

@@ -72,7 +72,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 // Android can refuse this when the app isn't open. The download goes on, in shorter turns.
                 runCatching { setForeground(info(book.title, 0f)) }
                 if (book.cloud) downloadFromCloud(book) else download(book)
-                if (downloads.isWanted(id)) downloads.finish(id)
+                if (downloads.isWanted(id)) {
+                    downloads.finish(id)
+                    app.pdfs.keep(book)
+                }
             } catch (e: CancellationException) {
                 if (downloads.isWanted(id)) downloads.set(id, DownloadState.Waiting)
                 throw e
