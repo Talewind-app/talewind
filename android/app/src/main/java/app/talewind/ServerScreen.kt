@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,8 +39,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import uniffi.talewind_core.ServerGroup
+import uniffi.talewind_core.ServerGrouping
 import uniffi.talewind_core.ServerItem
 import uniffi.talewind_core.ServerKind
 
@@ -56,13 +60,19 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
     val library = remember(changes, ui.kind) { app.library.books().filter { it.server == ui.kind }.associate { it.remoteItem to it.id } }
     var confirmSignOut by remember { mutableStateOf(false) }
     var editHeaders by remember { mutableStateOf(false) }
-    BackHandler(onBack = onBack)
+    val group = ui.group
+    val back = if (group != null) servers::closeGroup else onBack
+    BackHandler(onBack = back)
     LaunchedEffect(Unit) { servers.open() }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Servers") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to library") } },
+                title = { Text(group?.name ?: "Servers", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    IconButton(onClick = back) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, if (group == null) "Back to library" else if (ui.by == ServerGrouping.SERIES) "Back to series" else "Back to authors")
+                    }
+                },
                 actions = {
                     SyncButton(player)
                     if (ui.signedIn) {
@@ -77,7 +87,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
     ) { pad ->
         Column(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize()) {
             if (ui.busy && ui.code == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Row(
+            if (group == null) Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -214,6 +224,52 @@ private fun CodeCard(kind: ServerKind, code: String, onCancel: () -> Unit) {
 
 @Composable
 private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
+    if (ui.group == null) Finder(ui, servers)
+    ui.error?.let {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+            TextButton(onClick = servers::retry) { Text("Try again") }
+        }
+    }
+    // Coming back from an author, the list is where it was.
+    val groupsAt = rememberSaveable(ui.kind, ui.libraryId, ui.by, saver = LazyListState.Saver) { LazyListState() }
+    val booksAt = rememberSaveable(ui.kind, ui.libraryId, ui.by, ui.group?.id, saver = LazyListState.Saver) { LazyListState() }
+    val results = ui.results
+    val listsGroups = results == null && ui.listsGroups
+    LazyColumn(Modifier.fillMaxSize(), state = if (listsGroups) groupsAt else booksAt) {
+        if (results != null) {
+            if (results.isEmpty()) item { Text("No books found", Modifier.padding(16.dp)) }
+            books("result", results, coverUrl, library, onPlay, onDownload)
+            return@LazyColumn
+        }
+        val more = if (listsGroups) ui.moreGroups else ui.hasMore
+        val count = if (listsGroups) ui.groups.size else ui.items.size
+        if (listsGroups) {
+            groups(ui.groups, servers::openGroup)
+        } else {
+            if (ui.by == null && ui.inProgress.isNotEmpty()) {
+                item { SectionTitle("Continue listening") }
+                books("started", ui.inProgress, coverUrl, library, onPlay, onDownload)
+                item { SectionTitle("All books") }
+            }
+            books("all", ui.items, coverUrl, library, onPlay, onDownload)
+        }
+        // After an error, wait for "Try again" instead of asking over and over.
+        if (more && ui.error == null) {
+            item(key = "more:$count") {
+                // Composed only once scrolled to: fetch the next page then.
+                LaunchedEffect(ui.busy) { servers.loadMore() }
+                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
+        } else if (ui.by != null && count == 0 && !ui.busy && ui.error == null) {
+            item { Text(if (!listsGroups) "No audiobooks here" else if (ui.by == ServerGrouping.SERIES) "No series in this library" else "No authors in this library", Modifier.padding(16.dp)) }
+        }
+    }
+}
+
+/** What to list: the library, a search, and all the books or the authors or series. */
+@Composable
+private fun Finder(ui: ServerUi, servers: ServerViewModel) {
     if (ui.libraries.size > 1) {
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -236,33 +292,21 @@ private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     )
-    ui.error?.let {
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-            TextButton(onClick = { if (ui.libraryId != null) servers.select(ui.libraryId) else servers.open() }) { Text("Try again") }
+    if (ui.libraryId != null) Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val choices = listOfNotNull(null to "Books", ServerGrouping.AUTHOR to "Authors", (ServerGrouping.SERIES to "Series").takeIf { ui.hasSeries })
+        choices.forEach { (by, label) ->
+            FilterChip(selected = by == ui.by && ui.results == null, onClick = { servers.listBy(by) }, label = { Text(label) })
         }
     }
-    LazyColumn(Modifier.fillMaxSize()) {
-        val results = ui.results
-        if (results != null) {
-            if (results.isEmpty()) item { Text("No books found", Modifier.padding(16.dp)) }
-            books("result", results, coverUrl, library, onPlay, onDownload)
-        } else {
-            if (ui.inProgress.isNotEmpty()) {
-                item { SectionTitle("Continue listening") }
-                books("started", ui.inProgress, coverUrl, library, onPlay, onDownload)
-                item { SectionTitle("All books") }
-            }
-            books("all", ui.items, coverUrl, library, onPlay, onDownload)
-            // After an error, wait for "Try again" instead of asking over and over.
-            if (ui.hasMore && ui.error == null) {
-                item(key = "more:${ui.items.size}") {
-                    // Composed only once scrolled to: fetch the next page then.
-                    LaunchedEffect(ui.busy) { servers.loadMore() }
-                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                }
-            }
-        }
+}
+
+private fun LazyListScope.groups(groups: List<ServerGroup>, onOpen: (ServerGroup) -> Unit) {
+    items(groups, key = { "group:${it.id}" }) { g ->
+        ListItem(
+            modifier = Modifier.clickable(onClickLabel = "Show books") { onOpen(g) },
+            headlineContent = { Text(g.name) },
+            supportingContent = g.books?.toInt()?.let { n -> { Text(if (n == 1) "1 book" else "$n books") } },
+        )
     }
 }
 
@@ -289,7 +333,7 @@ private fun LazyListScope.books(section: String, books: List<ServerItem>, coverU
             },
             headlineContent = { Text(b.title) },
             trailingContent = { DownloadButton(b.title, library[b.id]) { onDownload(b) } },
-            supportingContent = { Text(listOfNotNull(b.author, b.durationSecs.takeIf { it > 0 }?.let(::hours)).joinToString(" · ")) },
+            supportingContent = { Text(listOfNotNull(b.seriesNumber?.let { "Book $it" }, b.author, b.durationSecs.takeIf { it > 0 }?.let(::hours)).joinToString(" · ")) },
         )
     }
 }

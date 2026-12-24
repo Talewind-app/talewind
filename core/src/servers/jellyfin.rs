@@ -97,13 +97,33 @@ pub(super) fn libraries(c: &ServerClient) -> Result<Vec<ServerLibrary>> {
 }
 
 pub(super) fn items(c: &ServerClient, library: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    listed(c, library, "", page, limit)
+}
+
+fn listed(c: &ServerClient, library: &str, filter: &str, page: u32, limit: u32) -> Result<ServerPage> {
     let start = page as u64 * limit as u64;
     let v = c.get(&format!(
-        "/Items?userId={}&parentId={}&{FIELDS}&sortBy=Album,SortName&startIndex={start}&limit={limit}",
+        "/Items?userId={}&parentId={}&{FIELDS}&sortBy=Album,SortName&startIndex={start}&limit={limit}{filter}",
         user(c),
         encode(library)
     ))?;
     Ok(ServerPage { items: books_in(&v)?, has_more: start + (limit as u64) < v["TotalRecordCount"].as_u64().unwrap_or(0) })
+}
+
+pub(super) fn authors(c: &ServerClient, library: &str, page: u32, limit: u32) -> Result<ServerGroupPage> {
+    let start = page as u64 * limit as u64;
+    let v = c.get(&format!(
+        "/Artists/AlbumArtists?userId={}&parentId={}&enableImages=false&includeItemTypes=AudioBook&sortBy=SortName&startIndex={start}&limit={limit}",
+        user(c),
+        encode(library)
+    ))?;
+    let list = v["Items"].as_array().ok_or_else(bad)?;
+    let groups = list.iter().filter_map(|a| Some(ServerGroup { id: text(&a["Id"])?, name: text(&a["Name"])?, books: None })).collect();
+    Ok(ServerGroupPage { groups, has_more: start + (limit as u64) < v["TotalRecordCount"].as_u64().unwrap_or(0) })
+}
+
+pub(super) fn author_items(c: &ServerClient, library: &str, author: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    listed(c, library, &format!("&albumArtistIds={}", encode(author)), page, limit)
 }
 
 /// Jellyfin only looks at the names of files, often just "Part 1", so this also looks at the names of
@@ -192,6 +212,7 @@ fn books_in(v: &Value) -> Result<Vec<ServerItem>> {
                 title,
                 author: text(&i["AlbumArtist"]).or_else(|| text(&i["Artists"][0])),
                 duration_secs: duration(i),
+                series_number: None,
             })
         })
         .collect())

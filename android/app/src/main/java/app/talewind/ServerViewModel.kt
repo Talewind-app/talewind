@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import uniffi.talewind_core.CodeSignIn
 import uniffi.talewind_core.ServerClient
 import uniffi.talewind_core.ServerException
+import uniffi.talewind_core.ServerGroup
+import uniffi.talewind_core.ServerGrouping
 import uniffi.talewind_core.ServerHeader
 import uniffi.talewind_core.ServerItem
 import uniffi.talewind_core.ServerKind
@@ -38,13 +40,23 @@ data class ServerUi(
     val blockedByCloudflare: Boolean = false,
     val libraries: List<ServerLibrary> = emptyList(),
     val libraryId: String? = null,
+    val hasSeries: Boolean = false,
+    /** Null while listing all the books. */
+    val by: ServerGrouping? = null,
+    val groups: List<ServerGroup> = emptyList(),
+    val moreGroups: Boolean = false,
+    /** The author or series that's open. */
+    val group: ServerGroup? = null,
     val inProgress: List<ServerItem> = emptyList(),
+    /** All the books, or those of the open author or series. */
     val items: List<ServerItem> = emptyList(),
     val hasMore: Boolean = false,
     val query: String = "",
     /** Null while not searching. */
     val results: List<ServerItem>? = null,
-)
+) {
+    val listsGroups get() = by != null && group == null
+}
 
 /** Signing in to a server and browsing its libraries. */
 class ServerViewModel(app: Application) : AndroidViewModel(app) {
@@ -53,12 +65,14 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     private val _ui = MutableStateFlow(uiFor(servers.clients.value.keys.minByOrNull { it.ordinal } ?: ServerKind.AUDIOBOOKSHELF))
     val ui: StateFlow<ServerUi> = _ui
     private var nextPage = 0u
+    private var nextGroups = 0u
     private var loading: Job? = null
     private var searching: Job? = null
 
     private fun uiFor(kind: ServerKind): ServerUi {
         val s = servers.session(kind)
-        return ServerUi(kind, servers.client(kind) != null, s?.serverUrl.orEmpty(), s?.username.orEmpty(), s?.headers.orEmpty())
+        val client = servers.client(kind)
+        return ServerUi(kind, client != null, s?.serverUrl.orEmpty(), s?.username.orEmpty(), s?.headers.orEmpty(), hasSeries = client?.hasSeries() == true)
     }
 
     fun show(kind: ServerKind) {
@@ -138,14 +152,55 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.signedIn && !_ui.value.busy) run { if (_ui.value.libraries.isEmpty()) loadLibraries() else loadInProgress() }
     }
 
-    fun select(libraryId: String) {
+    fun select(libraryId: String) = list(libraryId, _ui.value.by)
+
+    /** Lists authors, series or, with null, all the books. */
+    fun listBy(by: ServerGrouping?) = list(_ui.value.libraryId, by)
+
+    private fun list(libraryId: String?, by: ServerGrouping?) {
         searching?.cancel()
-        _ui.update { it.copy(libraryId = libraryId, items = emptyList(), hasMore = false, query = "", results = null) }
-        run { loadPage(first = true) }
+        startOver(libraryId, by)
+        run { loadPage() }
+    }
+
+    private fun startOver(libraryId: String?, by: ServerGrouping?) {
+        nextPage = 0u
+        nextGroups = 0u
+        _ui.update {
+            it.copy(
+                libraryId = libraryId, by = by, groups = emptyList(), moreGroups = false, group = null,
+                items = emptyList(), hasMore = false, query = "", results = null,
+            )
+        }
+    }
+
+    fun openGroup(group: ServerGroup) {
+        searching?.cancel()
+        nextPage = 0u
+        _ui.update { it.copy(group = group, items = emptyList(), hasMore = false, query = "", results = null) }
+        run { loadPage() }
+    }
+
+    /** Back to the list of authors or series, which is still there. */
+    fun closeGroup() {
+        loading?.cancel()
+        nextPage = 0u
+        _ui.update { it.copy(group = null, items = emptyList(), hasMore = false, error = null, blockedByCloudflare = false) }
     }
 
     fun loadMore() {
-        if (_ui.value.hasMore && !_ui.value.busy) run { loadPage(first = false) }
+        val ui = _ui.value
+        if (!ui.busy && if (ui.listsGroups) ui.moreGroups else ui.hasMore) run { loadPage() }
+    }
+
+    /** After an error: carries on where it stopped. */
+    fun retry() {
+        val ui = _ui.value
+        when {
+            ui.libraryId == null -> open()
+            ui.query.isNotBlank() -> search(ui.query)
+            else -> run { loadPage() }
+        }
     }
 
     fun search(query: String) {
@@ -165,9 +220,10 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun loadLibraries() {
         val libraries = call { it.libraries() }
         val chosen = libraries.firstOrNull()?.id
-        _ui.update { it.copy(libraries = libraries, libraryId = chosen, error = if (chosen == null) "There's no audiobook library on this server." else null) }
+        startOver(chosen, by = null)
+        _ui.update { it.copy(libraries = libraries, error = if (chosen == null) "There's no audiobook library on this server." else null) }
         loadInProgress()
-        if (chosen != null) loadPage(first = true)
+        if (chosen != null) loadPage()
     }
 
     private suspend fun loadInProgress() {
@@ -175,12 +231,20 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(inProgress = started) }
     }
 
-    private suspend fun loadPage(first: Boolean) {
-        val libraryId = _ui.value.libraryId ?: return
-        if (first) nextPage = 0u
-        val page = call { it.items(libraryId, nextPage, PAGE_SIZE) }
+    /** The next page of what's listed now. */
+    private suspend fun loadPage() {
+        val (libraryId, by, group) = _ui.value.run { Triple(libraryId ?: return, by, group) }
+        if (by != null && group == null) {
+            val page = call { it.groups(libraryId, by, nextGroups, PAGE_SIZE) }
+            nextGroups++
+            _ui.update { it.copy(groups = (it.groups + page.groups).distinctBy(ServerGroup::id), moreGroups = page.hasMore) }
+            return
+        }
+        val page = call {
+            if (by != null && group != null) it.groupItems(libraryId, by, group.id, nextPage, PAGE_SIZE) else it.items(libraryId, nextPage, PAGE_SIZE)
+        }
         nextPage++
-        _ui.update { it.copy(items = (if (first) page.items else it.items + page.items).distinctBy(ServerItem::id), hasMore = page.hasMore) }
+        _ui.update { it.copy(items = (it.items + page.items).distinctBy(ServerItem::id), hasMore = page.hasMore) }
     }
 
     private suspend fun <T> call(block: (ServerClient) -> T): T {

@@ -146,6 +146,29 @@ pub struct ServerItem {
     pub author: Option<String>,
     /// 0 when the server's lists don't say (Plex).
     pub duration_secs: f64,
+    /// The book's number in the series being listed, as the server writes it ("2", "1.5").
+    pub series_number: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum ServerGrouping {
+    Author,
+    Series,
+}
+
+/// An author or a series.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerGroup {
+    pub id: String,
+    pub name: String,
+    /// Unknown when the server's lists don't say.
+    pub books: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerGroupPage {
+    pub groups: Vec<ServerGroup>,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -364,6 +387,31 @@ impl ServerClient {
             ServerKind::Audiobookshelf => audiobookshelf::items(self, &library_id, page, limit),
             ServerKind::Jellyfin => jellyfin::items(self, &library_id, page, limit),
             ServerKind::Plex => plex::items(self, &library_id, page, limit),
+        }
+    }
+
+    /// Whether this kind of server can list a library's series.  All of them can list its authors.
+    pub fn has_series(&self) -> bool {
+        self.kind == ServerKind::Audiobookshelf
+    }
+
+    /// One page of a library's authors or series, by name.  Pages count from 0.
+    pub fn groups(&self, library_id: String, by: ServerGrouping, page: u32, limit: u32) -> Result<ServerGroupPage> {
+        match (self.kind, by) {
+            (ServerKind::Audiobookshelf, _) => audiobookshelf::groups(self, &library_id, by, page, limit),
+            (ServerKind::Jellyfin, ServerGrouping::Author) => jellyfin::authors(self, &library_id, page, limit),
+            (ServerKind::Plex, ServerGrouping::Author) => plex::authors(self, &library_id, page, limit),
+            (_, ServerGrouping::Series) => Ok(ServerGroupPage { groups: Vec::new(), has_more: false }),
+        }
+    }
+
+    /// One page of the books of an author, by title, or of a series, in its order.
+    pub fn group_items(&self, library_id: String, by: ServerGrouping, group_id: String, page: u32, limit: u32) -> Result<ServerPage> {
+        match (self.kind, by) {
+            (ServerKind::Audiobookshelf, _) => audiobookshelf::group_items(self, &library_id, by, &group_id, page, limit),
+            (ServerKind::Jellyfin, ServerGrouping::Author) => jellyfin::author_items(self, &library_id, &group_id, page, limit),
+            (ServerKind::Plex, ServerGrouping::Author) => plex::author_items(self, &library_id, &group_id, page, limit),
+            (_, ServerGrouping::Series) => Ok(ServerPage { items: Vec::new(), has_more: false }),
         }
     }
 
