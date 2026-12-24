@@ -85,7 +85,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-        sleep = SleepKeeper(this, player, scope, realSpeed = { speechSpeed.realSpeed }) { listening ->
+        sleep = SleepKeeper(this, player, scope, realSpeed = { speechSpeed.realSpeed ?: player.playbackParameters.speed }) { listening ->
             awaitingShake = listening
             session?.let { onUpdateNotification(it, player.playWhenReady) }
         }
