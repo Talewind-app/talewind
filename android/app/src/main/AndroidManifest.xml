@@ -168,7 +168,7 @@
             </intent-filter>
         </service>
         <!-- Starts the last book from headphones or a car while Talewind isn't running. -->
-        <receiver android:name=".HeadphoneReceiver" android:exported="true">
+        <receiver android:name="androidx.media3.session.MediaButtonReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>

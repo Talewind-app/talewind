@@ -252,7 +252,6 @@ class PlaybackService : MediaLibraryService() {
             try {
                 val loaded = getReady(withContext(Dispatchers.IO) { find() } ?: throw CantStart("Couldn't find that book in Talewind."))
                 player.setPlaybackSpeed(loaded.speed)
-                startNotice.started()
                 MediaItemsWithStartPosition(loaded.items, loaded.startIndex, loaded.startMs)
             } catch (e: CancellationException) {
                 throw e
@@ -292,6 +291,12 @@ class PlaybackService : MediaLibraryService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == Intent.ACTION_MEDIA_BUTTON && player.mediaItemCount == 0) startNotice.show()
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (startNotice.stays(startInForegroundRequired, player.playbackState == Player.STATE_IDLE)) return
+        super.onUpdateNotification(session, startInForegroundRequired)
     }
 
     /** Skip buttons, showing the person's own intervals. */
@@ -444,8 +449,8 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlaybackResumption(mediaSession: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaItemsWithStartPosition> = choose {
             val last = library.lastBook()
             // Android asks after every restart, just to show the card, so this never starts a download.
-            if (last != null && last.cloud && talewind.downloads.tracks(last.id) == null) throw CantStart("“${last.title}” isn't downloaded.")
-            last?.let { Wanted(it.id, null) }
+            if (last?.cloud == true && talewind.downloads.tracks(last.id) == null) throw CantStart("“${last.title}” isn't downloaded.")
+            Wanted((last ?: throw CantStart("There's no book to go on with. Pick one in Talewind first.")).id, null)
         }
 
         /** Next and previous on headphones and in cars, which the session would refuse in a one-file book. */
@@ -486,6 +491,8 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlaybackStateChanged(state: Int) {
             if (state != Player.STATE_ENDED) return
+            // Play was pressed and no book could be started.
+            if (player.mediaItemCount == 0) return player.pause()
             savePlace(send = true)
             talewind.libraryChanged()
             val sleeping = talewind.sleep.value == SleepTimer.EndOfChapter

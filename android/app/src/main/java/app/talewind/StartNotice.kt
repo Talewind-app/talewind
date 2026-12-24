@@ -3,8 +3,6 @@ package app.talewind
 import android.app.PendingIntent
 import android.app.NotificationManager
 import android.app.Service
-import android.content.Context
-import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.annotation.OptIn
@@ -14,14 +12,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.DefaultMediaNotificationProvider
-import androidx.media3.session.MediaButtonReceiver
-
-/** Gets the play button of headphones and cars while Talewind isn't running, and starts the player for it. */
-@OptIn(UnstableApi::class)
-class HeadphoneReceiver : MediaButtonReceiver() {
-    // Android stops an app that starts a player and then plays nothing.
-    override fun shouldStartForegroundService(context: Context, intent: Intent) = context.library.lastBook() != null
-}
 
 /**
  * The notification while a book is on its way to the player. Android wants one within seconds of a
@@ -45,7 +35,14 @@ class StartNotice(private val service: Service) {
         }.isSuccess
     }
 
-    fun started() { showing = false }
+    /**
+     * Whether it stays instead of an update from the player. Without a book to show, the player would take the
+     * service out of the foreground, and Android might not let it back in.
+     */
+    fun stays(playing: Boolean, nothingLoaded: Boolean): Boolean {
+        showing = showing && !playing && nothingLoaded
+        return showing
+    }
 
     /** Nobody is looking at the app, so the reason is left in the notifications. */
     fun failed(why: String) {
