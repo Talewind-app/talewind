@@ -2,6 +2,7 @@ package app.talewind
 
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -13,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -150,7 +152,10 @@ private fun <T> Choice(title: String, value: T, options: List<Pair<T, String>>, 
         supportingContent = about?.let { { Text(it) } },
         trailingContent = {
             Text(options.firstOrNull { it.first == value }?.second ?: "$value")
-            DropdownMenu(open, onDismissRequest = { open = false }) {
+            // Long lists open at the choice that's set.
+            val row = with(LocalDensity.current) { 48.dp.roundToPx() }
+            val scroll = remember(open) { ScrollState((options.indexOfFirst { it.first == value } - 2).coerceAtLeast(0) * row) }
+            DropdownMenu(open, onDismissRequest = { open = false }, scrollState = scroll) {
                 options.forEach { (v, name) -> DropdownMenuItem(text = { Text(name) }, onClick = { open = false; onPick(v) }) }
             }
         },

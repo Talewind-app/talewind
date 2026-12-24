@@ -205,7 +205,8 @@ class SleepKeeper(
                 is SleepTimer.Countdown -> {
                     val tick = sleepTimerTick(now)
                     if (tick.shouldPause) {
-                        stop(settings.now.sleepRewindSecs)
+                        val at = player.bookPositionSecs
+                        stop(at, goTo = settings.now.sleepRewindSecs.takeIf { it > 0 }?.let { at - it })
                         continue
                     }
                     timer.value = tick.state
@@ -214,10 +215,8 @@ class SleepKeeper(
                 SleepTimer.EndOfChapter -> {
                     val at = stopAt
                     if (at != null && player.bookPositionSecs >= at - 0.05) {
-                        stop(0)
                         // Just inside the next chapter, so that's where the book opens again.
-                        player.seekToBookPosition(at + 0.01)
-                        stopped = Stopped(player.currentMediaItem?.bookId, at + 0.01, now)
+                        stop(at + 0.01, goTo = at + 0.01)
                         continue
                     }
                     // The last chapter ends with the book, which stops by itself.
@@ -237,9 +236,11 @@ class SleepKeeper(
         if (volume != v) volume = v
     }
 
-    /** Time's up: stops the book, and listens a little longer for someone who's still awake. */
-    private fun stop(rewindSecs: Int) {
-        val at = player.bookPositionSecs
+    /**
+     * Time's up: stops the book, and listens a little longer for someone who's still awake, who goes
+     * on from `at`. `goTo` is where the book is left otherwise, when that's another place.
+     */
+    private fun stop(at: Double, goTo: Double?) {
         val ended = if (timer.value == SleepTimer.EndOfChapter) SleepTimer.EndOfChapter else settings.now.lastTimer()
         timer.value = SleepTimer.Off
         left = null
@@ -247,9 +248,10 @@ class SleepKeeper(
         stopped = Stopped(player.currentMediaItem?.bookId, at, ended)
         awake.acquire(LISTEN_AFTER_MS + 1000)
         listening(true)
+        // Moving first, because pausing saves the place, and a move this small while paused isn't saved.
+        goTo?.let(player::seekToBookPosition)
         player.pause()
         player.volume = 1f
-        if (rewindSecs > 0) player.seekToBookPosition(at - rewindSecs)
         shaking.update()
         forgetting?.cancel()
         forgetting = scope.launch {
