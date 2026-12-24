@@ -39,6 +39,8 @@ class OpenedFiles(private val app: TalewindApp) {
     /** Whether the book plays from a copy, which goes when the book does. */
     fun isCopy(book: Book) = book.server == null && book.uri.removePrefix("volume:").startsWith("file:")
 
+    fun sizeOf(book: Book): Long = app.library.files(book.id).map { Uri.parse(it.uri) }.filter { it.scheme == ContentResolver.SCHEME_FILE }.sumOf { File(it.path!!).length() }
+
     private class NoRoom : Exception()
 
     fun add(uris: List<Uri>, play: Boolean) = app.backgroundScope.launch {
