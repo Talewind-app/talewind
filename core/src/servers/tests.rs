@@ -84,7 +84,8 @@ impl Fake {
             }
             ("GET", "/api/items/b1") => (200, json!({ "media": { "tags": ["Owned"], "metadata": { "genres": ["Fantasy"] }, "tracks": [
                 { "ino": "11", "startOffset": 0, "duration": 60.0 }, { "ino": "12", "startOffset": 60.0, "duration": 40.0 }],
-                "duration": 100.0, "chapters": [{ "start": 0, "title": "One" }, { "start": 30.5, "title": "" }] } })),
+                "duration": 100.0, "chapters": [{ "start": 0, "title": "One" }, { "start": 30.5, "title": "" }] }, "libraryFiles": [
+                { "ino": "11", "metadata": { "filename": "a.mp3" } }, { "ino": "13", "metadata": { "filename": "Maps.PDF" } }] })),
             ("GET", p) if p.starts_with("/api/me/progress/") => match self.progress.get(&p[17..]) {
                 Some(v) => (200, v.clone()),
                 None => (404, Value::Null),
@@ -201,6 +202,10 @@ fn browses_and_finds_the_files() {
     assert_eq!(c.search("l1".into(), "a+b &c".into()).unwrap()[0].author.as_deref(), Some("A, B"));
 
     assert_eq!(c.genres("b1".into()).unwrap(), ["Fantasy", "Owned"]);
+    let pdfs = c.pdfs("b1".into()).unwrap();
+    assert_eq!((pdfs.len(), pdfs[0].name.as_str()), (1, "Maps.PDF"));
+    assert!(c.pdf_url("b1".into(), pdfs[0].uri.clone()).unwrap().ends_with("/api/items/b1/file/13"));
+    assert_eq!(c.pdf_url("b1".into(), "content://x".into()), None);
     let tracks = c.tracks("b1".into()).unwrap();
     assert!(tracks[1].url.ends_with("/api/items/b1/file/12"));
     assert_eq!(c.request_headers(tracks[1].url.clone()).unwrap().len(), 1);

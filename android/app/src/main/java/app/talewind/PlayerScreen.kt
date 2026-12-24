@@ -109,6 +109,7 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
                 title = {},
                 navigationIcon = { IconButton(onClick = close) { Icon(Icons.Default.KeyboardArrowDown, "Close player") } },
                 actions = {
+                    PdfButton(book)
                     IconButton(onClick = { panel = Panel.History }) { Icon(Icons.Default.History, "Listening history") }
                     IconButton(onClick = { noteFor = vm.addBookmark() }) { Icon(Icons.Default.BookmarkAdd, "Add bookmark") }
                     IconButton(onClick = { panel = Panel.Bookmarks }) { Icon(Icons.Default.Bookmarks, "Bookmarks") }

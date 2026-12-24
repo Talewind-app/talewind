@@ -162,16 +162,29 @@ pub(super) fn genres(c: &ServerClient, item: &str) -> Result<Vec<String>> {
     Ok([&v["media"]["metadata"]["genres"], &v["media"]["tags"]].iter().filter_map(|l| l.as_array()).flatten().filter_map(text).collect())
 }
 
+pub(super) fn file_url(c: &ServerClient, item: &str, ino: &str) -> String {
+    format!("{}/api/items/{}/file/{}", c.server_url(), encode(item), encode(ino))
+}
+
+pub(super) fn pdfs(c: &ServerClient, item: &str) -> Result<Vec<NamedFile>> {
+    let v = expanded(c, item)?;
+    let files = v["libraryFiles"].as_array().into_iter().flatten();
+    Ok(files
+        .filter_map(|f| Some((text(&f["ino"])?, text(&f["metadata"]["filename"])?)))
+        .filter(|(_, name)| name.to_lowercase().ends_with(".pdf"))
+        .map(|(ino, name)| NamedFile { uri: format!("server:{ino}"), name })
+        .collect())
+}
+
 pub(super) fn tracks(c: &ServerClient, item: &str) -> Result<Vec<ServerTrack>> {
     let v = expanded(c, item)?;
-    let base = c.server_url();
     let mut start = 0.0;
     let mut tracks = Vec::new();
     for t in v["media"]["tracks"].as_array().ok_or_else(bad)? {
         let ino = text(&t["ino"]).ok_or_else(bad)?;
         let duration_secs = t["duration"].as_f64().unwrap_or(0.0);
         tracks.push(ServerTrack {
-            url: format!("{base}/api/items/{}/file/{}", encode(item), encode(&ino)),
+            url: file_url(c, item, &ino),
             start_secs: t["startOffset"].as_f64().unwrap_or(start),
             duration_secs,
         });

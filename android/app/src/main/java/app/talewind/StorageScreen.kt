@@ -39,7 +39,7 @@ private fun read(app: TalewindApp): Storage {
     return Storage(
         downloads = books.filter { it.id in states }.map { BookSize(it, sizeOf(app.downloads.dir(it.id))) }.sortedByDescending { it.bytes },
         copies = books.filter(app.opened::isCopy).map { b -> BookSize(b, app.opened.sizeOf(b)) }.sortedByDescending { it.bytes },
-        library = sizeOf(File(app.filesDir, "covers")) + database.parentFile?.listFiles().orEmpty().filter { it.name.startsWith(database.name) }.sumOf { it.length() },
+        library = app.pdfs.bytes + sizeOf(File(app.filesDir, "covers")) + database.parentFile?.listFiles().orEmpty().filter { it.name.startsWith(database.name) }.sumOf { it.length() },
         pictures = sizeOf(pictures(app)) + (SingletonImageLoader.get(app).diskCache?.size ?: 0),
         free = app.noBackupFilesDir.usableSpace,
     )
@@ -98,7 +98,7 @@ fun StorageScreen(onBack: () -> Unit) {
                 items(s.copies, key = { "copy ${it.book.id}" }) { c -> ListItem(headlineContent = { Text(c.book.title) }, supportingContent = { Text(size(c.bytes)) }) }
             }
             item { Heading("Other") }
-            item { ListItem(headlineContent = { Text("Library and covers") }, supportingContent = { Text(size(s.library)) }) }
+            item { ListItem(headlineContent = { Text("Library, covers and PDFs") }, supportingContent = { Text(size(s.library)) }) }
             item {
                 ListItem(
                     headlineContent = { Text("Pictures from servers") },

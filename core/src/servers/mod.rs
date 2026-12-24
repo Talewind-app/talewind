@@ -8,6 +8,7 @@ mod jellyfin;
 mod plex;
 
 use crate::library::{Book, BookLibrary, LibraryError};
+use crate::pdfs::NamedFile;
 use crate::Chapter;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
@@ -439,6 +440,20 @@ impl ServerClient {
             ServerKind::Jellyfin => jellyfin::genres(self, &item_id),
             ServerKind::Plex => plex::genres(self, &item_id),
         }
+    }
+
+    /// The PDFs that come with a book, for `note_pdfs`.  Only Audiobookshelf keeps them with their book.
+    pub fn pdfs(&self, item_id: String) -> Result<Vec<NamedFile>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::pdfs(self, &item_id),
+            ServerKind::Jellyfin | ServerKind::Plex => Ok(Vec::new()),
+        }
+    }
+
+    /// Where to get a PDF of this server; null if it's another kind of address.
+    pub fn pdf_url(&self, item_id: String, uri: String) -> Option<String> {
+        let file = uri.strip_prefix("server:")?;
+        Some(audiobookshelf::file_url(self, &item_id, file))
     }
 
     /// The book's audio files. Ask right before playing: a file's address can change.

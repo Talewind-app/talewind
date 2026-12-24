@@ -161,6 +161,7 @@ impl BookLibrary {
         migrate(&conn)?;
         crate::goals::prepare(&conn)?;
         crate::hardcover::prepare(&conn)?;
+        crate::pdfs::prepare(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
