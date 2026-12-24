@@ -25,6 +25,7 @@ import uniffi.talewind_core.ShakeDetector
 import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.inSleepHours
 import uniffi.talewind_core.sleepChapterEnd
+import uniffi.talewind_core.sleepChaptersLeft
 import uniffi.talewind_core.sleepTimerTick
 import uniffi.talewind_core.sleepVolume
 import java.time.LocalTime
@@ -53,8 +54,8 @@ class SleepKeeper(
     /** Where the end-of-chapter timer stops, in whole-book time. Null until it's worked out. */
     private var stopAt: Double? = null
 
-    /** The chapter end that starting over plays on past. */
-    private var skippedEnd: Double? = null
+    /** The timer as it was last counted down here, and not set by a person. */
+    private var counted: SleepTimer? = null
 
     /** Seconds of listening until the timer stops the book, when that's known. */
     private var left: Double? = null
@@ -75,7 +76,7 @@ class SleepKeeper(
         get() = when (timer.value) {
             SleepTimer.Off -> false
             is SleepTimer.Countdown -> true
-            SleepTimer.EndOfChapter -> nearEnd && stopAt != null
+            is SleepTimer.EndOfChapters -> nearEnd && stopAt != null
         }
     private val nearEnd get() = left?.let { it <= maxOf(settings.now.sleepFadeSecs, NEAR_END_SECS) } == true
 
@@ -88,8 +89,8 @@ class SleepKeeper(
                     forgetStop()
                     rememberPlace()
                 }
-                if (now == SleepTimer.Off || now::class != before::class) {
-                    skippedEnd = null
+                if (now != counted) {
+                    counted = null
                     stopAt = null
                 }
                 before = now
@@ -101,7 +102,6 @@ class SleepKeeper(
 
     fun bookChanged() {
         stopAt = null
-        skippedEnd = null
     }
 
     fun moved() {
@@ -150,12 +150,10 @@ class SleepKeeper(
     /** Gives the running timer its full time again. `felt` lets the phone buzz to confirm it. */
     private fun startOver(felt: Boolean) {
         if (!canStartOver) return
-        if (timer.value == SleepTimer.EndOfChapter) {
-            skippedEnd = stopAt
-            stopAt = null
-        } else {
-            timer.value = settings.now.lastTimer()
-        }
+        val again = settings.now.lastTimer()
+        // The chapter that's about to end doesn't count.
+        timer.value = if (again is SleepTimer.EndOfChapters) SleepTimer.EndOfChapters(again.count + 1u) else again
+        stopAt = null
         left = null
         player.volume = 1f
         rememberPlace()
@@ -189,8 +187,9 @@ class SleepKeeper(
     private suspend fun loop() {
         while (true) {
             var wait = 1000L
-            if (timer.value == SleepTimer.EndOfChapter && player.isPlaying) {
-                val at = stopAt ?: sleepChapterEnd(chapters, player.bookPositionSecs, skippedEnd).also { stopAt = it } ?: Double.MAX_VALUE
+            val chaptersLeft = (timer.value as? SleepTimer.EndOfChapters)?.count
+            if (chaptersLeft != null && player.isPlaying) {
+                val at = stopAt ?: sleepChapterEnd(chapters, player.bookPositionSecs, chaptersLeft).also { stopAt = it } ?: Double.MAX_VALUE
                 // Shortened pauses go by several times faster than the rest, and chapters often end in one.
                 wait = ((at - player.bookPositionSecs) / (player.playbackParameters.speed * 5) * 1000).toLong().coerceIn(20, 500)
             }
@@ -212,12 +211,19 @@ class SleepKeeper(
                     timer.value = tick.state
                     left = (tick.state as SleepTimer.Countdown).remainingSecs.toDouble()
                 }
-                SleepTimer.EndOfChapter -> {
+                is SleepTimer.EndOfChapters -> {
                     val at = stopAt
                     if (at != null && player.bookPositionSecs >= at - 0.05) {
                         // Just inside the next chapter, so that's where the book opens again.
                         stop(at + 0.01, goTo = at + 0.01)
                         continue
+                    }
+                    if (chapters.isNotEmpty()) {
+                        val ahead = SleepTimer.EndOfChapters(minOf(now.count, sleepChaptersLeft(chapters, player.bookPositionSecs, at)))
+                        if (ahead != now) {
+                            counted = ahead
+                            timer.value = ahead
+                        }
                     }
                     // The last chapter ends with the book, which stops by itself.
                     val end = at ?: player.bookDurationSecs.takeIf { it > 0 }
@@ -241,7 +247,7 @@ class SleepKeeper(
      * on from `at`. `goTo` is where the book is left otherwise, when that's another place.
      */
     private fun stop(at: Double, goTo: Double?) {
-        val ended = if (timer.value == SleepTimer.EndOfChapter) SleepTimer.EndOfChapter else settings.now.lastTimer()
+        val ended = settings.now.lastTimer()
         timer.value = SleepTimer.Off
         left = null
         // Before pausing, because the service leaves the foreground as soon as the player pauses.
@@ -340,8 +346,11 @@ class SleepKeeper(
 }
 
 /** The last timer that was set, at its full length. */
-fun Prefs.lastTimer(): SleepTimer = when (lastSleep) {
-    0 -> SleepTimer.Off
-    Prefs.END_OF_CHAPTER -> SleepTimer.EndOfChapter
-    else -> SleepTimer.Countdown((lastSleep * 60).toUInt())
+fun Prefs.lastTimer(): SleepTimer = sleepTimerFor(lastSleep)
+
+/** For a choice as it's kept in [Prefs.lastSleep]. */
+fun sleepTimerFor(choice: Int): SleepTimer = when {
+    choice == 0 -> SleepTimer.Off
+    choice < 0 -> SleepTimer.EndOfChapters((choice / Prefs.END_OF_CHAPTER).toUInt())
+    else -> SleepTimer.Countdown((choice * 60).toUInt())
 }
