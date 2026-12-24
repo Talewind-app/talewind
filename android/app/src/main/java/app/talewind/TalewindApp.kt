@@ -16,7 +16,7 @@ import uniffi.talewind_core.BookLibrary
 import uniffi.talewind_core.SleepTimer
 
 /** Where a book is, and how fast it really goes when that's known: shortened pauses don't always reach the chosen speed. */
-class Playing(val bookId: Long?, val positionSecs: Double, val realSpeed: Float?)
+class Playing(val bookId: Long?, val positionSecs: Double, val realSpeed: Float?, val isPlaying: Boolean)
 
 class TalewindApp : Application(), SingletonImageLoader.Factory {
     lateinit var library: BookLibrary
@@ -53,6 +53,11 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
     /** What's in the player right now. Set by the player service while it runs. */
     var playing: (() -> Playing)? = null
 
+    val widgets by lazy { Widgets(this) }
+
+    /** Hands a press on the widget to the player, or false when it has no book. Set by the player service while it runs. */
+    var widgetPressed: ((WidgetButton) -> Boolean)? = null
+
     /** Takes a book out of the player, if it's in it. Set by the player service while it runs. */
     var unloadBook: ((Long) -> Unit)? = null
 
@@ -74,6 +79,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         settings = Settings(this)
         downloads = Downloads(this)
         linked = LinkedFolders(this)
+        widgets.follow()
     }
 
     /** For everything fetched from a server outside the core and the player: covers and downloads. */

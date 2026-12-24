@@ -18,6 +18,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
@@ -116,12 +117,16 @@ class PlaybackService : MediaLibraryService() {
         player.addListener(HistoryKeeper())
         player.addListener(Playlist())
         player.addListener(object : Player.Listener {
-            override fun onEvents(player: Player, events: Player.Events) = paceDownloads()
+            override fun onEvents(player: Player, events: Player.Events) {
+                paceDownloads()
+                talewind.widgets.refresh()
+            }
             override fun onPlaybackParametersChanged(parameters: PlaybackParameters) = showButtons()
         })
         attachBoost(player.audioSessionId)
         talewind.unloadBook = ::unload
         talewind.playing = ::playing
+        talewind.widgetPressed = ::widgetPressed
         session = MediaLibrarySession.Builder(this, BookPlayer(player, settings), Controls())
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor()), dataSources())))
             .setCustomLayout(buttons())
@@ -155,6 +160,7 @@ class PlaybackService : MediaLibraryService() {
                     savePlace(send = ++n % SEND_EVERY_SAVES == 0)
                     noteListening(fresh = false)
                 }
+                if (player.isPlaying) talewind.widgets.refresh()
                 val now = chapterAt(chapters, player.bookPositionSecs)
                 if (now != chapter) {
                     chapter = now
@@ -179,7 +185,20 @@ class PlaybackService : MediaLibraryService() {
         showButtons()
     }
 
-    private fun playing() = Playing(player.currentMediaItem?.bookId, player.bookPositionSecs, speechSpeed.realSpeed)
+    private fun playing() = Playing(player.currentMediaItem?.bookId, player.bookPositionSecs, speechSpeed.realSpeed, isGoing)
+
+    /** Playing or about to: what a pause button is for. */
+    private val isGoing get() = player.playWhenReady && player.playbackState in listOf(Player.STATE_READY, Player.STATE_BUFFERING)
+
+    private fun widgetPressed(button: WidgetButton): Boolean {
+        if (player.mediaItemCount == 0) return false
+        when (button) {
+            WidgetButton.Back -> session?.player?.seekBack()
+            WidgetButton.Forward -> session?.player?.seekForward()
+            WidgetButton.Play -> Util.handlePlayPauseButtonAction(player)
+        }
+        return true
+    }
 
     /** Lists that a car has open are read again. */
     private fun changedInCar(vararg lists: String) = lists.forEach { session?.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
@@ -684,6 +703,8 @@ class PlaybackService : MediaLibraryService() {
         talewind.sleep.value = SleepTimer.Off
         talewind.unloadBook = null
         talewind.playing = null
+        talewind.widgetPressed = null
+        talewind.widgets.refresh()
         talewind.downloads.pace.value = DownloadPace.FULL
         boost?.release()
         session?.release()
