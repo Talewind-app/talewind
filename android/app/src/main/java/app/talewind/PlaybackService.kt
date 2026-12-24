@@ -19,11 +19,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceBitmapLoader
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -102,7 +98,7 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         settings = talewind.settings
         player = ExoPlayer.Builder(this, SteadySound(this, speechSpeed))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources()))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(bookDataSources(this)))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
                 /* handleAudioFocus = */ true,
@@ -129,7 +125,7 @@ class PlaybackService : MediaLibraryService() {
         talewind.playing = ::playing
         talewind.widgetPressed = ::widgetPressed
         session = MediaLibrarySession.Builder(this, BookPlayer(player, settings), Controls())
-            .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor()), dataSources())))
+            .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor()), bookDataSources(this))))
             .setCustomLayout(buttons())
             .apply {
                 // Opens the app like its launcher icon does, so there's never a second copy of the screen.
@@ -176,15 +172,6 @@ class PlaybackService : MediaLibraryService() {
             }
         }
     }
-
-    /** Files and http as usual, plus the sign-in and extra headers on requests to the servers and only there. */
-    @OptIn(UnstableApi::class)
-    private fun dataSources(): DataSource.Factory =
-        ResolvingDataSource.Factory(DefaultDataSource.Factory(this, DefaultHttpDataSource.Factory().setUserAgent("Talewind"))) { spec ->
-            // Runs on a loading thread for every connection, so a long book outlives its hourly tokens.
-            val headers = talewind.servers.headersFor(spec.uri.toString())
-            if (headers.isEmpty()) spec else spec.withAdditionalHeaders(headers)
-        }
 
     private fun readChapters() {
         chapters = player.currentMediaItem?.bookId?.let(library::chapters) ?: emptyList()

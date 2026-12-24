@@ -220,6 +220,14 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/player_widget" />
         </receiver>
+        <!-- Lets the app that a clip is shared with read that clip. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.clips"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/clip_paths" />
+        </provider>
         <!-- Covers for car screens. Read-only, and open because each car maker's screen is a different app. -->
         <provider
             android:name=".CoverProvider"
