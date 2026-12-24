@@ -24,7 +24,7 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenStats: () -> Unit) {
+fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenStats: () -> Unit, onOpenStorage: () -> Unit) {
     val app = LocalContext.current.talewind
     val settings = app.settings
     val p by settings.prefs.collectAsState()
@@ -73,6 +73,12 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
                 settings.update { it.copy(downloadOnWifiOnly = v) }
                 app.downloads.start()
             }
+
+            ListItem(
+                modifier = Modifier.clickable(onClick = onOpenStorage),
+                headlineContent = { Text("Storage") },
+                supportingContent = { Text("See what takes up space, and remove downloads.") },
+            )
 
             Heading("Player screen")
             Toggle("Show chapter progress", p.chapterContext, "The slider covers the chapter instead of the whole book.") { v -> settings.update { it.copy(chapterContext = v) } }
@@ -132,7 +138,7 @@ private fun SleepSettings(p: Prefs, settings: Settings) {
 }
 
 @Composable
-private fun Heading(text: String) = Text(
+fun Heading(text: String) = Text(
     text,
     Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp).semantics { heading() },
     style = MaterialTheme.typography.titleSmall,
