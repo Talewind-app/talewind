@@ -60,6 +60,10 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             Heading("Playback")
             Toggle("One speed for all books", p.globalSpeedOn, onChange = player::globalSpeedChanged)
             Toggle("Boost volume", p.boostVolume, "Doubles the volume. Take care of your hearing.") { v -> settings.update { it.copy(boostVolume = v) } }
+            Toggle(
+                if (supporter) "Shorten silences" else "Shorten silences (supporters)", supporter && p.shortenSilences,
+                "Cuts long silences short at every speed. The words themselves don't get faster.",
+            ) { v -> if (supporter) settings.update { it.copy(shortenSilences = v) } else showSupporter = true }
             Toggle("Shorten pauses above 2.5×", p.shortenPauses, "Keeps the words clearer: at 3× they play at 2.5×, and shorter pauses make up the difference.") { v -> settings.update { it.copy(shortenPauses = v) } }
             Toggle("Play the next book", p.autoplay, "When a book ends, go on with the next one in the same folder.") { v -> settings.update { it.copy(autoplay = v) } }
             if (p.autoplay) Toggle("Include finished books", p.autoplayFinished) { v -> settings.update { it.copy(autoplayFinished = v) } }
@@ -103,12 +107,12 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
 
             Heading("Support Talewind")
             if (supporter) {
-                ListItem(headlineContent = { Text("You're a supporter") }, supportingContent = { Text("Thank you! Speeds above 2×, extra colors and extra app icons are unlocked.") })
+                ListItem(headlineContent = { Text("You're a supporter") }, supportingContent = { Text("Thank you! Speeds above 2×, shorter silences, extra colors and extra app icons are unlocked.") })
             } else {
                 ListItem(
                     modifier = Modifier.clickable { showSupporter = true },
                     headlineContent = { Text("Become a supporter") },
-                    supportingContent = { Text("Pay once to say thanks, and get speeds above 2×, extra colors and extra app icons.") },
+                    supportingContent = { Text("Pay once to say thanks, and get speeds above 2×, shorter silences, extra colors and extra app icons.") },
                 )
             }
         }

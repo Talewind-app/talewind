@@ -9,6 +9,7 @@ import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import uniffi.talewind_core.SpeechStretch
 import java.nio.ByteBuffer
 
@@ -18,10 +19,19 @@ import java.nio.ByteBuffer
  */
 @OptIn(UnstableApi::class)
 class SpeechSpeed : AudioProcessorChain {
+    /** Leaves short pauses alone and keeps some of a long one, so sentences and scenes still stand apart. */
+    private val silences = SilenceSkippingAudioProcessor(
+        /* minimumSilenceDurationUs = */ 350_000,
+        /* silenceRetentionRatio = */ 0.1f,
+        /* maxSilenceToKeepDurationUs = */ 700_000,
+        /* minVolumeToKeepPercentage = */ 100,
+        // Quieter than Media3's own, which takes the soft ends of words for silence.
+        /* silenceThresholdLevel = */ 512,
+    )
     private val sonic = SonicAudioProcessor()
     private val stretcher = Stretcher()
 
-    override fun getAudioProcessors(): Array<AudioProcessor> = arrayOf(sonic, stretcher)
+    override fun getAudioProcessors(): Array<AudioProcessor> = arrayOf(silences, sonic, stretcher)
 
     override fun applyPlaybackParameters(playbackParameters: PlaybackParameters): PlaybackParameters {
         val speed = playbackParameters.speed
@@ -30,25 +40,47 @@ class SpeechSpeed : AudioProcessorChain {
         return PlaybackParameters(speed)
     }
 
+    /** Shorten silences at every speed. */
+    @Volatile
+    var shortenSilences = false
+
     /** At very high speeds: the words play slower than that, and shorter pauses make up for it. */
+    @Volatile
+    var shortenPauses = false
+
+    /** Media3 has one switch, which is on when either of the two is. */
     override fun applySkipSilenceEnabled(skipSilenceEnabled: Boolean): Boolean {
-        stretcher.shortenPauses = skipSilenceEnabled
+        stretcher.shortenPauses = skipSilenceEnabled && shortenPauses
+        silences.setEnabled(skipSilenceEnabled && shortenSilences)
+        measured = null
         return skipSilenceEnabled
     }
 
     /** How fast the book really goes at this speed, once that's known. Any thread may ask. */
-    val realSpeed: Float? get() = stretcher.realSpeed
+    val realSpeed: Float? get() = measured ?: stretcher.realSpeed
 
-    override fun getMediaDuration(playoutDuration: Long) = when {
+    @Volatile
+    private var measured: Float? = null
+
+    override fun getMediaDuration(playoutDuration: Long): Long {
+        val media = withoutSilences(playoutDuration)
+        if (silences.isActive && playoutDuration > MEASURE_AFTER_SECS * C.MICROS_PER_SECOND && stretcher.sampleRate > 0) {
+            measured = (media + silences.skippedFrames * C.MICROS_PER_SECOND / stretcher.sampleRate).toFloat() / playoutDuration
+        }
+        return media
+    }
+
+    private fun withoutSilences(playoutDuration: Long) = when {
         stretcher.isActive -> stretcher.mediaDuration(playoutDuration)
         sonic.isActive -> sonic.getMediaDuration(playoutDuration)
         else -> playoutDuration
     }
 
-    override fun getSkippedOutputFrameCount() = 0L
+    override fun getSkippedOutputFrameCount() = if (silences.isActive) silences.skippedFrames else 0L
 
     companion object {
         private const val FASTEST_FOR_SONIC = 2f
+        const val MEASURE_AFTER_SECS = 20
 
         /** Up to this speed, pauses keep their share of the time. */
         const val CLEAR_WORDS = 2.5f
@@ -68,6 +100,8 @@ private class Stretcher : BaseAudioProcessor() {
     @Volatile
     var realSpeed: Float? = null
         private set
+    var sampleRate = 0
+        private set
     private var measuredSpeed = 1f
     private var measuredWords = 1f
     private var stretch: SpeechStretch? = null
@@ -84,6 +118,7 @@ private class Stretcher : BaseAudioProcessor() {
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        sampleRate = inputAudioFormat.sampleRate
         return inputAudioFormat
     }
 
@@ -137,7 +172,7 @@ private class Stretcher : BaseAudioProcessor() {
         val consumed = from.consumedFrames().toLong()
         if (sound.isNotEmpty()) places.addLast(playedFrames to consumed)
         while (places.size > 2 && places[1].first < playedFrames - KEEP_PLACES_SECS * outputAudioFormat.sampleRate) places.removeFirst()
-        if (playedFrames > MEASURE_AFTER_SECS * outputAudioFormat.sampleRate) realSpeed = consumed.toFloat() / playedFrames
+        if (playedFrames > SpeechSpeed.MEASURE_AFTER_SECS * outputAudioFormat.sampleRate) realSpeed = consumed.toFloat() / playedFrames
         if (sound.isNotEmpty()) replaceOutputBuffer(sound.size).put(sound).flip()
     }
 
@@ -166,6 +201,5 @@ private class Stretcher : BaseAudioProcessor() {
     private companion object {
         const val BATCHES_PER_SEC = 4
         const val KEEP_PLACES_SECS = 10
-        const val MEASURE_AFTER_SECS = 20
     }
 }

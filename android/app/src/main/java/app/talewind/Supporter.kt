@@ -43,7 +43,7 @@ fun SupporterDialog(onDismiss: () -> Unit) {
         text = {
             Text(
                 "Talewind is free, with no ads. Talewind Supporter is a small second app you pay for once. " +
-                    "It helps keep Talewind going, and unlocks speeds above 2×, extra colors and extra app icons here for as long as it's installed.",
+                    "It helps keep Talewind going, and unlocks speeds above 2×, shorter silences, extra colors and extra app icons here for as long as it's installed.",
             )
         },
         confirmButton = { TextButton(onClick = { onDismiss(); Supporter.openStore(context) }) { Text("See it on Google Play") } },
