@@ -114,6 +114,13 @@ impl BookLibrary {
         Ok(rows)
     }
 
+    /// The library folder made for a folder found in a linked one.
+    pub fn seen_folder(&self, link: i64, uri: String) -> Result<Option<i64>, LibraryError> {
+        let c = self.conn();
+        let found: Option<Option<i64>> = c.query_row("SELECT folder_id FROM linked_seen WHERE link_id = ?1 AND uri = ?2", params![link, uri], |r| r.get(0)).optional()?;
+        Ok(found.flatten())
+    }
+
     /// Addresses of every file in the library, however it got there.
     pub fn known_files(&self) -> Result<Vec<String>, LibraryError> {
         let c = self.conn();

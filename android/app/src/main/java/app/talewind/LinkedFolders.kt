@@ -19,12 +19,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.talewind_core.AudioFile
+import uniffi.talewind_core.Folder
 import uniffi.talewind_core.LinkedFolder
 import uniffi.talewind_core.SeenEntry
 import uniffi.talewind_core.isOneBook
 import uniffi.talewind_core.isOneBookByName
 import uniffi.talewind_core.playOrder
 import java.io.IOException
+
+/** The library folder that holds what was found in a linked folder. */
+data class LinkedShelf(val folder: Folder, val cloud: Boolean)
 
 /**
  * Folders that Talewind keeps checking for new books. They come from Android's folder picker, so they
@@ -83,6 +87,13 @@ class LinkedFolders(private val app: TalewindApp) {
             checkAll(listOf(link), asked = true)
         }
     }
+
+    /** The library folders made for linked folders. The library screen keeps them in a menu of their own. */
+    fun shelves(): List<LinkedShelf> = lib.linkedFolders().mapNotNull { link ->
+        val tree = Uri.parse(link.uri)
+        val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)).toString()
+        lib.seenFolder(link.id, top)?.let(lib::folder)?.let { LinkedShelf(it, link.cloud) }
+    }.distinctBy { it.folder.id }
 
     /** Ends the check that's going on. The books it found stay. */
     fun stop() {
@@ -168,7 +179,7 @@ class LinkedFolders(private val app: TalewindApp) {
         if (found > 0 || asked) app.libraryChanged()
         if (stopped) {
             message.value = "Stopped. “Check for new books” in the settings finds the rest."
-        } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else if (found == 1) "Added 1 book." else "Added $found books."
+        } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else (if (found == 1) "Added 1 book." else "Added $found books.") + if (shelves().isNotEmpty()) " Find them under “Folders”." else ""
     }
 
     /** The player belongs to the main thread. */

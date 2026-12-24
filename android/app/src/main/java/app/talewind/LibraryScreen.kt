@@ -125,6 +125,7 @@ fun LibraryScreen(
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (ui.linked.isNotEmpty()) FolderMenu(ui.linked, library)
                 filterNames.forEach { (f, name) -> FilterChip(selected = ui.filter == f, onClick = { library.filter(f) }, label = { Text(name) }) }
             }
             if (ui.shelf.books.isEmpty() && ui.shelf.folders.isEmpty()) {
@@ -134,6 +135,7 @@ fun LibraryScreen(
                         when {
                             !plain -> "No books found"
                             ui.folder != null -> "This folder is empty"
+                            ui.linked.isNotEmpty() -> "Open “Folders” to find a book. The ones you start or download show up here."
                             else -> "Tap + to add audiobooks, or the cloud to connect to Audiobookshelf, Jellyfin or Plex"
                         },
                         Modifier.padding(32.dp), textAlign = TextAlign.Center,
@@ -167,6 +169,22 @@ fun LibraryScreen(
     }
     if (askCloud) CloudFolderDialog(onDone = { askCloud = false }, onPick = tree::launch)
     ask?.let { Question(it, ui, library, onDone = { ask = null }) }
+}
+
+@Composable
+private fun FolderMenu(shelves: List<LinkedShelf>, library: LibraryViewModel) {
+    Box {
+        var open by remember { mutableStateOf(false) }
+        AssistChip(
+            onClick = { open = true },
+            label = { Text("Folders") },
+            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, Modifier.size(18.dp)) },
+            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null, Modifier.size(18.dp)) },
+        )
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            shelves.forEach { s -> MenuItem(s.folder.name, if (s.cloud) Icons.Default.Cloud else Icons.Default.PhoneAndroid) { open = false; library.openLinked(s) } }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
