@@ -82,14 +82,50 @@ pub(super) fn libraries(c: &ServerClient) -> Result<Vec<ServerLibrary>> {
         .collect())
 }
 
-pub(super) fn items(c: &ServerClient, library: &str, page: u32, limit: u32) -> Result<ServerPage> {
-    let v = c.get(&format!(
-        "/api/libraries/{}/items?minified=1&sort=media.metadata.title&limit={limit}&page={page}",
-        encode(library)
-    ))?;
+fn has_more(v: &Value, page: u32, limit: u32) -> bool {
+    (page as u64 + 1) * (limit as u64) < v["total"].as_u64().unwrap_or(0)
+}
+
+fn listed(c: &ServerClient, library: &str, query: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    let v = c.get(&format!("/api/libraries/{}/items?minified=1&{query}&limit={limit}&page={page}", encode(library)))?;
     let results = v["results"].as_array().ok_or_else(bad)?;
-    let total = v["total"].as_u64().unwrap_or(0);
-    Ok(ServerPage { items: books_in(results.iter()), has_more: (page as u64 + 1) * (limit as u64) < total })
+    Ok(ServerPage { items: books_in(results.iter()), has_more: has_more(&v, page, limit) })
+}
+
+pub(super) fn items(c: &ServerClient, library: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    listed(c, library, "sort=media.metadata.title", page, limit)
+}
+
+pub(super) fn groups(c: &ServerClient, library: &str, by: ServerGrouping, page: u32, limit: u32) -> Result<ServerGroupPage> {
+    let list = match by {
+        ServerGrouping::Author => "authors",
+        ServerGrouping::Series => "series",
+    };
+    let v = c.get(&format!("/api/libraries/{}/{list}?minified=1&sort=name&limit={limit}&page={page}", encode(library)))?;
+    // Older servers send all the authors at once, under another name.
+    let found = v["results"].as_array().or_else(|| v[list].as_array()).ok_or_else(bad)?;
+    let groups = found
+        .iter()
+        .filter_map(|g| {
+            let books = match g["books"].as_array() {
+                Some(books) => books_in(books.iter()).len() as u32,
+                None => g["numBooks"].as_u64()? as u32,
+            };
+            // The server also lists authors whose books are gone.
+            (books > 0).then_some(())?;
+            Some(ServerGroup { id: text(&g["id"])?, name: text(&g["name"])?, books: Some(books) })
+        })
+        .collect();
+    Ok(ServerGroupPage { groups, has_more: has_more(&v, page, limit) })
+}
+
+pub(super) fn group_items(c: &ServerClient, library: &str, by: ServerGrouping, group: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    let id = encode(&STANDARD.encode(group));
+    let query = match by {
+        ServerGrouping::Author => format!("sort=media.metadata.title&filter=authors.{id}"),
+        ServerGrouping::Series => format!("sort=sequence&filter=series.{id}"),
+    };
+    listed(c, library, &query, page, limit)
 }
 
 pub(super) fn search(c: &ServerClient, library: &str, query: &str) -> Result<Vec<ServerItem>> {
@@ -191,7 +227,14 @@ fn books_in<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<ServerItem> {
                 let names: Vec<_> = meta["authors"].as_array()?.iter().filter_map(|a| text(&a["name"])).collect();
                 (!names.is_empty()).then(|| names.join(", "))
             });
-            Some(ServerItem { id: text(&i["id"])?, title: text(&meta["title"]).unwrap_or_else(|| "Untitled".into()), author, duration_secs })
+            Some(ServerItem {
+                id: text(&i["id"])?,
+                title: text(&meta["title"]).unwrap_or_else(|| "Untitled".into()),
+                author,
+                duration_secs,
+                // Only there when listing one series.
+                series_number: text(&meta["series"]["sequence"]),
+            })
         })
         .collect()
 }

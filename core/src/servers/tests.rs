@@ -64,6 +64,18 @@ impl Fake {
         match (method, route) {
             ("GET", "/api/libraries") => (200, json!({ "libraries": [
                 { "id": "l1", "name": "Books", "mediaType": "book" }, { "id": "l2", "name": "Pods", "mediaType": "podcast" }] })),
+            // "au 1" and "s1" in base64.
+            ("GET", "/api/libraries/l1/items") if path.contains("filter=authors.YXUgMQ%3D%3D&") => (200, json!({ "results": [book], "total": 1 })),
+            ("GET", "/api/libraries/l1/items") if path.contains("sort=sequence&filter=series.czE%3D&") => {
+                let part = |id: &str, n: Value| json!({ "id": id, "mediaType": "book", "media": { "duration": 9,
+                    "metadata": { "title": id, "series": { "id": "s1", "name": "Dune", "sequence": n } } } });
+                (200, json!({ "results": [part("p1", json!("1")), part("p2", json!("1.5")), part("p3", Value::Null)], "total": 5 }))
+            }
+            ("GET", "/api/libraries/l1/authors") => (200, json!({ "results": [
+                { "id": "au 1", "name": "Frank Herbert", "numBooks": 2 }, { "id": "au2", "name": "Gone", "numBooks": 0 }], "total": 3 })),
+            ("GET", "/api/libraries/old/authors") => (200, json!({ "authors": [{ "id": "a", "name": "A", "numBooks": 1 }] })),
+            ("GET", "/api/libraries/l1/series") => (200, json!({ "results": [
+                { "id": "s1", "name": "Dune", "books": [book, ebook] }, { "id": "s2", "name": "Only ebooks", "books": [ebook] }], "total": 2 })),
             ("GET", "/api/libraries/l1/items") => (200, json!({ "results": [book, ebook], "total": 3 })),
             ("GET", "/api/libraries/l1/search") => {
                 assert!(path.contains("q=a%2Bb%20%26c"), "{path}");
@@ -153,6 +165,28 @@ fn wrong_password_and_wrong_server() {
     assert!(matches!(abs(url.clone(), "reader", "wrong"), Err(ServerError::BadCredentials)));
     assert!(matches!(abs(format!("{url}/elsewhere"), "reader", "right"), Err(ServerError::WrongServer { .. })));
     assert!(matches!(abs("http://127.0.0.1:1".into(), "a", "b"), Err(ServerError::Unreachable { .. })));
+}
+
+#[test]
+fn browses_by_author_and_series() {
+    let (c, _, _) = sign_in(Fake::default());
+    assert!(c.has_series());
+    let authors = c.groups("l1".into(), ServerGrouping::Author, 0, 2).unwrap();
+    assert_eq!(authors.groups, vec![ServerGroup { id: "au 1".into(), name: "Frank Herbert".into(), books: Some(2) }]);
+    assert!(authors.has_more);
+    assert!(!c.groups("l1".into(), ServerGrouping::Author, 1, 2).unwrap().has_more);
+    let old = c.groups("old".into(), ServerGrouping::Author, 0, 2).unwrap();
+    assert_eq!((old.groups.len(), old.has_more), (1, false));
+    let books = c.group_items("l1".into(), ServerGrouping::Author, "au 1".into(), 0, 2).unwrap();
+    assert_eq!((books.items[0].title.as_str(), books.has_more), ("Dune", false));
+
+    // Ebooks don't count, and a series of only ebooks is left out.
+    let series = c.groups("l1".into(), ServerGrouping::Series, 0, 2).unwrap();
+    assert_eq!(series.groups, vec![ServerGroup { id: "s1".into(), name: "Dune".into(), books: Some(1) }]);
+    let books = c.group_items("l1".into(), ServerGrouping::Series, "s1".into(), 0, 3).unwrap();
+    assert!(books.has_more);
+    let numbers: Vec<_> = books.items.iter().map(|b| b.series_number.as_deref()).collect();
+    assert_eq!(numbers, [Some("1"), Some("1.5"), None]);
 }
 
 #[test]
