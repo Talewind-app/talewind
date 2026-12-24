@@ -3,15 +3,19 @@ package app.talewind
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.core.content.IntentCompat
+import androidx.core.os.bundleOf
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -27,19 +31,29 @@ import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaSession.MediaItemsWithStartPosition
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerException
@@ -48,6 +62,7 @@ import uniffi.talewind_core.chapterAt
 import uniffi.talewind_core.sleepTimerTick
 import uniffi.talewind_core.smartRewind
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.abs
 
 /**
@@ -56,8 +71,10 @@ import kotlin.math.abs
  * It also owns saving the place in the book, and sending it to the server, because it keeps
  * running after the app's screen is closed.
  */
-class PlaybackService : MediaSessionService() {
-    private var session: MediaSession? = null
+class PlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
+    private val car by lazy { CarLibrary(talewind) }
+    private val startNotice = StartNotice(this)
     private lateinit var player: ExoPlayer
     private val scope = MainScope()
     private var pausedAt: Long? = null
@@ -72,6 +89,11 @@ class PlaybackService : MediaSessionService() {
     private var sleepAt: Double? = null
     private var boost: LoudnessEnhancer? = null
     private val speechSpeed = SpeechSpeed()
+
+    /** A book on its way to the player, for a car or headphones. A newer choice calls it off. */
+    private var choosing: Future<*>? = null
+    private var shownButtons: List<Any?> = emptyList()
+    private var justBookmarked = false
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -90,14 +112,14 @@ class PlaybackService : MediaSessionService() {
         player.addListener(Playlist())
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = paceDownloads()
+            override fun onPlaybackParametersChanged(parameters: PlaybackParameters) = showButtons()
         })
         attachBoost(player.audioSessionId)
         talewind.unloadBook = ::unload
-        talewind.playing = { Playing(player.currentMediaItem?.bookId, player.bookPositionSecs, speechSpeed.realSpeed) }
-        session = MediaSession.Builder(this, BookPlayer(player, settings))
-            .setCallback(Controls())
+        talewind.playing = ::playing
+        session = MediaLibrarySession.Builder(this, BookPlayer(player, settings), Controls())
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor()), dataSources())))
-            .setCustomLayout(skipButtons(settings.now))
+            .setCustomLayout(buttons())
             .apply {
                 // Opens the app like its launcher icon does, so there's never a second copy of the screen.
                 packageManager.getLaunchIntentForPackage(packageName)?.let {
@@ -107,7 +129,7 @@ class PlaybackService : MediaSessionService() {
             .build()
         scope.launch {
             settings.prefs.collect {
-                session?.setCustomLayout(skipButtons(it))
+                showButtons()
                 runCatching { boost?.enabled = it.boostVolume }
                 player.skipSilenceEnabled = it.shortenPauses
             }
@@ -131,9 +153,15 @@ class PlaybackService : MediaSessionService() {
         scope.launch { talewind.libraryChanges.collect { readChapters() } }
         scope.launch {
             var n = 0
+            var chapter: UInt? = null
             while (true) {
                 delay(SAVE_EVERY_MS)
                 if (player.isPlaying) savePlace(send = ++n % SEND_EVERY_SAVES == 0)
+                val now = chapterAt(chapters, player.bookPositionSecs)
+                if (now != chapter) {
+                    chapter = now
+                    changedInCar(CarLibrary.CHAPTERS)
+                }
             }
         }
     }
@@ -149,9 +177,124 @@ class PlaybackService : MediaSessionService() {
 
     private fun readChapters() {
         chapters = player.currentMediaItem?.bookId?.let(library::chapters) ?: emptyList()
+        showButtons()
     }
 
-    /** Skip buttons for the notification and lock screen, showing the person's own intervals. */
+    private fun playing() = Playing(player.currentMediaItem?.bookId, player.bookPositionSecs, speechSpeed.realSpeed)
+
+    /** Lists that a car has open are read again. */
+    private fun changedInCar(vararg lists: String) = lists.forEach { session?.notifyChildrenChanged(it, Int.MAX_VALUE, null) }
+
+    private fun showButtons() {
+        val now = listOf(settings.now.skipBackSecs, settings.now.skipForwardSecs, player.playbackParameters.speed, justBookmarked, chapters.size > 1)
+        if (now == shownButtons) return
+        shownButtons = now
+        session?.setCustomLayout(buttons())
+    }
+
+    /** For the notification, the lock screen and cars. What doesn't fit is left out from the end, or goes in a car's "more" menu. */
+    @OptIn(UnstableApi::class)
+    private fun buttons(): List<CommandButton> {
+        val speed = player.playbackParameters.speed
+        val speedIcon = when (speed) {
+            1f -> CommandButton.ICON_PLAYBACK_SPEED_1_0
+            1.2f -> CommandButton.ICON_PLAYBACK_SPEED_1_2
+            1.5f -> CommandButton.ICON_PLAYBACK_SPEED_1_5
+            1.8f -> CommandButton.ICON_PLAYBACK_SPEED_1_8
+            2f -> CommandButton.ICON_PLAYBACK_SPEED_2_0
+            else -> CommandButton.ICON_PLAYBACK_SPEED
+        }
+        fun button(icon: Int, name: String, command: SessionCommand) = CommandButton.Builder(icon).setDisplayName(name).setSessionCommand(command).build()
+        return skipButtons(settings.now) + listOfNotNull(
+            button(speedIcon, "Speed ${speedText(speed)}", SPEED),
+            if (justBookmarked) button(CommandButton.ICON_BOOKMARK_FILLED, "Bookmarked", BOOKMARK)
+            else button(CommandButton.ICON_BOOKMARK_UNFILLED, "Add a bookmark", BOOKMARK),
+            button(CommandButton.ICON_PREVIOUS, "Previous chapter", CHAPTER_BACK).takeIf { chapters.size > 1 },
+            button(CommandButton.ICON_NEXT, "Next chapter", CHAPTER_FORWARD).takeIf { chapters.size > 1 },
+        )
+    }
+
+    /** The next speed up, and after the fastest one back to normal. */
+    private fun nextSpeed() {
+        val now = player.playbackParameters.speed
+        val speed = SPEEDS.firstOrNull { it > now + 0.01f && talewind.allowedSpeed(it) == it } ?: 1f
+        player.setPlaybackSpeed(speed)
+        talewind.saveSpeed(player.currentMediaItem?.bookId, speed)
+    }
+
+    private fun addBookmark() {
+        val bookId = player.currentMediaItem?.bookId ?: return
+        library.addBookmark(bookId, player.bookPositionSecs, null)
+        changedInCar(CarLibrary.BOOKMARKS)
+        scope.launch {
+            justBookmarked = true
+            showButtons()
+            delay(BOOKMARKED_SHOWN_MS)
+            justBookmarked = false
+            showButtons()
+        }
+    }
+
+    private fun jumpToChapter(secs: Double?) {
+        val bookId = player.currentMediaItem?.bookId ?: return
+        if (secs == null) return
+        library.setAutoBookmark(bookId, player.bookPositionSecs, BookmarkKind.SKIP)
+        player.seekToBookPosition(secs)
+    }
+
+    /**
+     * Gets a book ready for a car or headphones. When it can't play, whoever asked is told why; there's no
+     * screen of ours to say it on.
+     */
+    private fun choose(find: () -> Wanted?): ListenableFuture<MediaItemsWithStartPosition> {
+        choosing?.cancel(true)
+        return scope.future {
+            try {
+                val loaded = getReady(withContext(Dispatchers.IO) { find() } ?: throw CantStart("Couldn't find that book in Talewind."))
+                player.setPlaybackSpeed(loaded.speed)
+                startNotice.started()
+                MediaItemsWithStartPosition(loaded.items, loaded.startIndex, loaded.startMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val why = when (e) {
+                    is DownloadNeeded -> "The book is downloading. Play it again once that's done."
+                    is ServerException, is NotReady, is CantStart -> e.message
+                    else -> null
+                } ?: "Couldn't start the book."
+                startNotice.failed(why)
+                session?.sendError(SessionError(SessionError.ERROR_UNKNOWN, why))
+                throw e
+            }
+        }.also { choosing = it }
+    }
+
+    private suspend fun getReady(wanted: Wanted): LoadedBook {
+        val inPlayer = player.currentMediaItem?.bookId == wanted.bookId
+        // The saved place can be a few seconds old.
+        if (inPlayer) savePlace(send = false)
+        val book = library.book(wanted.bookId)
+        if (inPlayer && wanted.atSecs != null && book != null) {
+            library.setAutoBookmark(book.id, player.bookPositionSecs, BookmarkKind.SKIP)
+            val items = List(player.mediaItemCount, player::getMediaItemAt)
+            return LoadedBook(book, items, wanted.atSecs, player.playbackParameters.speed)
+        }
+        // Not tied to this wait: a server that's away can hold a request for much longer.
+        val loading = talewind.backgroundScope.async { runCatching { talewind.loader.load(wanted.bookId) } }
+        val result = withTimeoutOrNull(START_WITHIN_MS) { loading.await() } ?: throw CantStart("The server isn't answering.")
+        val loaded = result.getOrThrow() ?: throw CantStart("That book isn't in Talewind any more.")
+        return wanted.atSecs?.let(loaded::from) ?: loaded
+    }
+
+    /** The message is for the person. */
+    private class CantStart(message: String) : Exception(message)
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON && player.mediaItemCount == 0) startNotice.show()
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    /** Skip buttons, showing the person's own intervals. */
     @OptIn(UnstableApi::class)
     private fun skipButtons(prefs: Prefs): List<CommandButton> {
         val back = when (prefs.skipBackSecs) {
@@ -189,9 +332,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    private inner class Controls : MediaSession.Callback {
+    private inner class Controls : MediaLibrarySession.Callback {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
-            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SKIP_BACK).add(SKIP_FORWARD).build()
+            val base = if (mayBrowse(controller)) MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS else MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+            val commands = base.buildUpon().apply { COMMANDS.forEach(::add) }.build()
             val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session).setAvailableSessionCommands(commands)
             // Without next and previous, the notification puts the skip buttons in their place.
             if (session.isMediaNotificationController(controller)) {
@@ -216,9 +360,92 @@ class PlaybackService : MediaSessionService() {
             when (customCommand) {
                 SKIP_BACK -> session.player.seekBack()
                 SKIP_FORWARD -> session.player.seekForward()
+                SPEED -> nextSpeed()
+                BOOKMARK -> addBookmark()
+                CHAPTER_BACK -> jumpToChapter(previousChapterFrom(chapters, player.bookPositionSecs))
+                CHAPTER_FORWARD -> jumpToChapter(nextChapterFrom(chapters, player.bookPositionSecs))
                 else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        /** Cars, the phone itself and its assistant see what's in the library. Other apps can't, as it's nobody else's business. */
+        private fun mayBrowse(controller: MediaSession.ControllerInfo): Boolean =
+            controller.isTrusted || controller.packageName == packageName || runCatching {
+                packageManager.getApplicationInfo(controller.packageName, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0
+            }.getOrDefault(false)
+
+        override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?): ListenableFuture<LibraryResult<MediaItem>> {
+            val list = MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+            val extras = bundleOf(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE to list, MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE to list)
+            return Futures.immediateFuture(LibraryResult.ofItem(car.root, LibraryParams.Builder().setExtras(extras).build()))
+        }
+
+        override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> = scope.future {
+            withContext(Dispatchers.IO) { car.item(mediaId) }?.let { LibraryResult.ofItem(it, null) } ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
+            val current = playing()
+            val items = withContext(Dispatchers.IO) { car.children(parentId, current) }
+            if (items == null) LibraryResult.ofError(SessionError.ERROR_BAD_VALUE) else LibraryResult.ofItemList(items.page(page, pageSize), params)
+        }
+
+        override fun onSearch(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, query: String, params: LibraryParams?): ListenableFuture<LibraryResult<Void>> {
+            scope.launch {
+                val count = withContext(Dispatchers.IO) { car.search(query) }.size
+                session.notifySearchResultChanged(browser, query, count, params)
+            }
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
+            LibraryResult.ofItemList(withContext(Dispatchers.IO) { car.search(query) }.page(page, pageSize), params)
+        }
+
+        private fun List<MediaItem>.page(page: Int, size: Int) = drop((page.toLong() * size).coerceAtMost(this.size.toLong()).toInt()).take(size)
+
+        /** Our own screens send whole books. Cars and the assistant send an entry of the library, or words to look for. */
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: List<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaItemsWithStartPosition> {
+            if (mediaItems.all { it.localConfiguration != null }) {
+                choosing?.cancel(true)
+                return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            }
+            val item = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.first()
+            val query = item.requestMetadata.searchQuery
+            val about = item.requestMetadata.extras
+            return choose {
+                if (query == null) car.wanted(item.mediaId)
+                else car.spoken(query, about?.getString(MediaStore.EXTRA_MEDIA_TITLE), about?.getString(MediaStore.EXTRA_MEDIA_ARTIST))
+            }
+        }
+
+        /** Play was pressed with nothing in the player: on headphones, in a car, or on the card that Android keeps after a restart. */
+        override fun onPlaybackResumption(mediaSession: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaItemsWithStartPosition> = choose {
+            val last = library.lastBook()
+            // Android asks after every restart, just to show the card, so this never starts a download.
+            if (last != null && last.cloud && talewind.downloads.tracks(last.id) == null) throw CantStart("“${last.title}” isn't downloaded.")
+            last?.let { Wanted(it.id, null) }
         }
 
         /** Next and previous on headphones and in cars, which the session would refuse in a one-file book. */
@@ -250,6 +477,7 @@ class PlaybackService : MediaSessionService() {
             pausedAt = null // The pause was in the other book.
             sleepAt = null
             readChapters()
+            changedInCar(CarLibrary.RECENT, CarLibrary.CHAPTERS, CarLibrary.BOOKMARKS)
         }
 
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
@@ -484,5 +712,15 @@ class PlaybackService : MediaSessionService() {
         const val BOOST_MILLIBELS = 600 // Twice the volume.
         val SKIP_BACK = SessionCommand("app.talewind.SKIP_BACK", Bundle.EMPTY)
         val SKIP_FORWARD = SessionCommand("app.talewind.SKIP_FORWARD", Bundle.EMPTY)
+        val SPEED = SessionCommand("app.talewind.SPEED", Bundle.EMPTY)
+        val BOOKMARK = SessionCommand("app.talewind.BOOKMARK", Bundle.EMPTY)
+        val CHAPTER_BACK = SessionCommand("app.talewind.CHAPTER_BACK", Bundle.EMPTY)
+        val CHAPTER_FORWARD = SessionCommand("app.talewind.CHAPTER_FORWARD", Bundle.EMPTY)
+        val COMMANDS = listOf(SKIP_BACK, SKIP_FORWARD, SPEED, BOOKMARK, CHAPTER_BACK, CHAPTER_FORWARD)
+
+        /** Up to 2× these have icons of their own, which is all a car shows of the button. */
+        val SPEEDS = listOf(1f, 1.2f, 1.5f, 1.8f, 2f, 2.5f, 3f)
+        const val BOOKMARKED_SHOWN_MS = 3_000L
+        const val START_WITHIN_MS = 20_000L
     }
 }

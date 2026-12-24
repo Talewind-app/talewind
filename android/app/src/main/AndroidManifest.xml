@@ -162,9 +162,24 @@
             android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
-                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <!-- Android Auto and the phone's own media controls look for this one. -->
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+        <!-- Starts the last book from headphones or a car while Talewind isn't running. -->
+        <receiver android:name=".HeadphoneReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+        <!-- Covers for car screens. Read-only, and open because each car maker's screen is a different app. -->
+        <provider
+            android:name=".CoverProvider"
+            android:authorities="${applicationId}.covers"
+            android:exported="true" />
+        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />
+        <meta-data android:name="androidx.car.app.TintableAttributionIcon" android:resource="@drawable/ic_car_library" />
         <!-- Runs DownloadWorker with a notification. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

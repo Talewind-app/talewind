@@ -262,11 +262,7 @@ private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: 
     if (marks.isEmpty()) Text("No bookmarks in this book yet.", Modifier.padding(16.dp).padding(bottom = 24.dp))
     LazyColumn {
         items(marks, key = { it.id }) { b ->
-            val automatic = when (b.kind) {
-                BookmarkKind.USER -> null
-                BookmarkKind.SKIP -> "Before your last jump"
-                BookmarkKind.SLEEP -> "When the sleep timer was set"
-            }
+            val automatic = b.kind.madeBy
             ListItem(
                 modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(b.timeSecs) },
                 headlineContent = { Text(clock(b.timeSecs)) },
@@ -336,7 +332,14 @@ private fun PanelTitle(text: String) = Text(text, Modifier.padding(horizontal = 
 
 private fun chapterName(ui: PlayerUi, index: Int) = ui.chapters.getOrNull(index)?.title?.ifBlank { null } ?: "Chapter ${index + 1}"
 
-private fun speedText(s: Float) = "%.2f".format(s).trimEnd('0').trimEnd('.', ',') + "×"
+/** What made an automatic bookmark; null for the person's own. */
+val BookmarkKind.madeBy get() = when (this) {
+    BookmarkKind.USER -> null
+    BookmarkKind.SKIP -> "Before your last jump"
+    BookmarkKind.SLEEP -> "When the sleep timer was set"
+}
+
+fun speedText(s: Float) = "%.2f".format(s).trimEnd('0').trimEnd('.', ',') + "×"
 
 private fun sleepText(s: SleepTimer) = when (s) {
     is SleepTimer.Countdown -> clock(s.remainingSecs.toDouble())
