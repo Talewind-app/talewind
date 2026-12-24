@@ -20,7 +20,11 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 sealed interface DownloadState {
+    /** For its turn, or for a network it may use. */
     data object Waiting : DownloadState
+
+    /** It broke off, and goes on by itself in a moment. */
+    data object Retrying : DownloadState
     data class Running(val fraction: Float) : DownloadState
     data object Done : DownloadState
     data class Failed(val why: String) : DownloadState
@@ -42,7 +46,7 @@ enum class DownloadPace {
  * Server and cloud books kept on the phone. Each has a directory, whose files say how far it got, so downloads
  * carry on after the app or the phone restarts:
  * `wanted` while it's to be downloaded, `tracks` once it's known what's in it, `0.part` for a
- * file underway, `0` for a finished one, `done` when they all are, and `failed` with the reason.
+ * file underway, `0` for a finished one, `tries` for how often a cloud file broke off, `done` when they all are, and `failed` with the reason.
  */
 class Downloads(private val context: Context) {
     // Not backed up: books would use up the space Android gives an app's backup.
@@ -90,10 +94,29 @@ class Downloads(private val context: Context) {
         skipped.edit().remove("$bookId").apply()
         val d = dir(bookId).apply { mkdirs() }
         File(d, "failed").delete()
+        setTries(bookId, 0)
         File(d, "done").delete()
         File(d, "wanted").createNewFile()
         set(bookId, DownloadState.Waiting)
-        start()
+        // One that's running gets to this book by itself. Replacing it could cost it what it has so far.
+        if (synchronized(this) { underway == null }) start()
+    }
+
+    /** The book the worker is on. */
+    private var underway: Long? = null
+
+    /** The next book for the worker, or null when it's done. */
+    fun takeNext(): Long? = synchronized(this) { next().also { underway = it } }
+
+    /** The worker stops, and has to be started again for what's left. */
+    fun letGo() = synchronized(this) { underway = null }
+
+    /** How many times in a row a cloud file broke off without getting further. Kept in a file, as the app may be stopped too. */
+    fun tries(bookId: Long): Int = runCatching { File(dir(bookId), "tries").readText().toInt() }.getOrDefault(0)
+
+    fun setTries(bookId: Long, n: Int) {
+        val file = File(dir(bookId), "tries")
+        if (n == 0) file.delete() else if (dir(bookId).exists()) file.writeText("$n")
     }
 
     /** For a book that starts playing. Leaves alone one whose download the person removed. */
@@ -117,11 +140,11 @@ class Downloads(private val context: Context) {
     }
 
     private fun erase(bookId: Long) {
-        val underway = isWanted(bookId)
+        val current = isWanted(bookId) && synchronized(this) { underway.let { it == null || it == bookId } }
         File(dir(bookId), "wanted").delete()
         _states.update { it - bookId }
         context.talewind.backgroundScope.launch { if (!isWanted(bookId)) dir(bookId).deleteRecursively() }
-        if (underway) start()
+        if (current) start()
     }
 
     fun finish(bookId: Long) {

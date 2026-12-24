@@ -33,6 +33,7 @@ private fun describe(state: DownloadState): String {
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     return when (state) {
         DownloadState.Waiting -> if (prefs.downloadOnWifiOnly) "waiting to download on Wi-Fi" else "waiting to download"
+        DownloadState.Retrying -> "download broke off, trying again soon"
         is DownloadState.Running -> "downloading ${(state.fraction * 100).toInt()}%"
         DownloadState.Done -> "downloaded"
         is DownloadState.Failed -> "download failed"
@@ -74,7 +75,7 @@ private fun DownloadIcon(state: DownloadState?) {
     val size = Modifier.size(18.dp)
     when (state) {
         is DownloadState.Running -> CircularProgressIndicator(progress = { state.fraction }, modifier = size, strokeWidth = 2.dp)
-        DownloadState.Waiting -> CircularProgressIndicator(size, strokeWidth = 2.dp)
+        DownloadState.Waiting, DownloadState.Retrying -> CircularProgressIndicator(size, strokeWidth = 2.dp)
         DownloadState.Done -> Icon(Icons.Default.DownloadDone, contentDescription = null, modifier = size)
         is DownloadState.Failed -> Icon(Icons.Default.ErrorOutline, contentDescription = null, modifier = size)
         null -> Icon(Icons.Default.Download, contentDescription = null, modifier = size)
@@ -98,7 +99,7 @@ fun AskForDownloadNotifications() {
     val states by context.talewind.downloads.states.collectAsState()
     val asked = remember { context.getSharedPreferences("downloads", android.content.Context.MODE_PRIVATE) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    val underway = states.values.any { it == DownloadState.Waiting || it is DownloadState.Running }
+    val underway = states.values.any { it == DownloadState.Waiting || it == DownloadState.Retrying || it is DownloadState.Running }
     LaunchedEffect(underway) {
         val allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (underway && !allowed && !asked.getBoolean("asked", false)) {
