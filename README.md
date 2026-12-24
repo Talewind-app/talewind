@@ -5,7 +5,7 @@ A local-first audiobook player for Android, with a shared Rust core so an iPhone
 Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer) by Tortuga Power and its contributors, and is licensed under the GNU GPL v3 (see `LICENSE`).
 
 ## Layout
-- `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
+- `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clear speech above 2×, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
 - `android/`: Kotlin + Jetpack Compose app, Media3 ExoPlayer for playback.
 - `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, colors, app icons) in Talewind.
 

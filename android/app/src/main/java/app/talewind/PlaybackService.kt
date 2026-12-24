@@ -171,13 +171,14 @@ class PlaybackService : MediaSessionService() {
         )
     }
 
-    /** Keeps a second or more of sound ready, so a busy phone doesn't make it stutter. */
+    /** Clear at high speeds, and with a second or more of sound ready, so a busy phone doesn't make it stutter. */
     @OptIn(UnstableApi::class)
     private class SteadySound(context: Context) : DefaultRenderersFactory(context) {
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
             DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessorChain(SpeechSpeed())
                 .setAudioTrackBufferSizeProvider(
                     DefaultAudioTrackBufferSizeProvider.Builder().setMinPcmBufferDurationUs(1_000_000).setMaxPcmBufferDurationUs(2_000_000).build(),
                 )
