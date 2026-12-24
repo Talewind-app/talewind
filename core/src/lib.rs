@@ -5,6 +5,7 @@ uniffi::setup_scaffolding!();
 pub mod chapters;
 pub mod cloud;
 pub mod goals;
+pub mod hardcover;
 pub mod history;
 pub mod stats;
 pub mod library;

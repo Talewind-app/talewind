@@ -61,7 +61,7 @@ private val filterNames = listOf(
 )
 
 /** What the library screen is asking about. */
-private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete, Genre }
+private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete, Genre, Hardcover }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -287,6 +287,7 @@ fun MenuItem(text: String, icon: ImageVector?, enabled: Boolean = true, onClick:
 private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) -> Unit) {
     val count = ui.books.size + ui.folders.size
     val book = ui.selectedBooks.singleOrNull()?.takeIf { ui.folders.isEmpty() }
+    val connected by LocalContext.current.talewind.hardcover.username.collectAsState()
     TopAppBar(
         title = { Text("$count selected") },
         navigationIcon = { IconButton(onClick = library::clearSelection) { Icon(Icons.Default.Close, "Clear selection") } },
@@ -309,6 +310,7 @@ private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) 
                     }
                     if (count == 1) MenuItem("Edit details", Icons.Default.Edit, onClick = then { onAsk(Ask.Rename) })
                     if (ui.folders.isEmpty()) MenuItem("Type of book", Icons.Default.Category, onClick = then { onAsk(Ask.Genre) })
+                    if (book != null && connected != null) MenuItem("Link to Hardcover", Icons.Default.Link, onClick = then { onAsk(Ask.Hardcover) })
                     MenuItem("Put in a new folder", Icons.Default.CreateNewFolder, onClick = then { onAsk(Ask.FolderForSelection) })
                     if (ui.books.size > 1 && ui.folders.isEmpty() && ui.selectedBooks.none { it.downloadable }) {
                         MenuItem("Combine into one book", Icons.Default.MergeType, onClick = then { onAsk(Ask.Combine) })
@@ -330,6 +332,7 @@ private fun Question(ask: Ask, ui: LibraryUi, library: LibraryViewModel, onDone:
             "Combine into one book", "Title", ui.selectedBooks.firstOrNull()?.title.orEmpty(), "Combine", onDone,
             note = "They play in the order shown in the list, each as its own chapter.",
         ) { title, _ -> library.combine(title) }
+        Ask.Hardcover -> ui.selectedBooks.singleOrNull()?.let { HardcoverLinkDialog(it) { onDone(); library.clearSelection() } } ?: onDone()
         Ask.Genre -> {
             val books = remember { ui.books.toList() }
             GenreDialog(ui.selectedBooks.singleOrNull()?.title ?: "Type of these ${books.size} books", onDone) { library.setGenre(books, it) }

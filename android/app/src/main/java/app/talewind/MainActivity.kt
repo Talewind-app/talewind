@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
         vm.syncWithServers()
         talewind.linked.check(asked = false)
         Genres.look(talewind)
+        talewind.hardcover.tell()
     }
 
     override fun onStop() {

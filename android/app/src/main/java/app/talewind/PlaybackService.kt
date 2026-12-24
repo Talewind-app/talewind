@@ -682,6 +682,7 @@ class PlaybackService : MediaLibraryService() {
     private fun store(bookId: Long, secs: Double, durationSecs: Double, send: Boolean) {
         library.savePosition(bookId, secs, durationSecs, System.currentTimeMillis() / 1000)
         if (!send) return
+        talewind.hardcover.tell()
         val lib = library
         val client = lib.book(bookId)?.let(talewind.servers::clientFor) ?: return
         talewind.backgroundScope.launch {

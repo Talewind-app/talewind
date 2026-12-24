@@ -80,6 +80,9 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
                 supportingContent = { Text("See what takes up space, and remove downloads.") },
             )
 
+            Heading("Hardcover")
+            HardcoverSettings()
+
             Heading("Player screen")
             Toggle("Show chapter progress", p.chapterContext, "The slider covers the chapter instead of the whole book.") { v -> settings.update { it.copy(chapterContext = v) } }
             Toggle("Show time left", p.remainingTime) { v -> settings.update { it.copy(remainingTime = v) } }
