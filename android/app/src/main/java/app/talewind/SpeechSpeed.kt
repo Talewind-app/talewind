@@ -50,6 +50,10 @@ private class Stretcher : BaseAudioProcessor() {
     /** The player flushes this after every change, which is when it takes effect. */
     var speed = 1f
     private var stretch: SpeechStretch? = null
+
+    /** Sound on its way to the core, in batches: calling it for every little buffer is slow enough to stutter. */
+    private var batch = ByteArray(0)
+    private var waiting = 0
     private var playedFrames = 0L
     private var consumedFrames = 0L
 
@@ -70,12 +74,20 @@ private class Stretcher : BaseAudioProcessor() {
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
-        val sound = ByteArray(inputBuffer.remaining()).also(inputBuffer::get)
-        stretch?.let { give(it, it.push(sound)) }
+        val taken = minOf(inputBuffer.remaining(), batch.size - waiting)
+        inputBuffer.get(batch, waiting, taken)
+        waiting += taken
+        if (waiting == batch.size) stretch?.let { give(it, pushBatch(it)) }
     }
 
     override fun onQueueEndOfStream() {
-        stretch?.let { give(it, it.finish()) }
+        stretch?.let { give(it, pushBatch(it) + it.finish()) }
+    }
+
+    private fun pushBatch(to: SpeechStretch): ByteArray {
+        val sound = batch.copyOf(waiting)
+        waiting = 0
+        return to.push(sound)
     }
 
     private fun give(from: SpeechStretch, sound: ByteArray) {
@@ -87,6 +99,8 @@ private class Stretcher : BaseAudioProcessor() {
     override fun onFlush() {
         stretch?.close()
         stretch = if (isActive) SpeechStretch(inputAudioFormat.sampleRate.toUInt(), inputAudioFormat.channelCount.toUInt(), speed) else null
+        batch = if (isActive) ByteArray(inputAudioFormat.sampleRate / BATCHES_PER_SEC * inputAudioFormat.bytesPerFrame) else ByteArray(0)
+        waiting = 0
         playedFrames = 0
         consumedFrames = 0
     }
@@ -98,6 +112,7 @@ private class Stretcher : BaseAudioProcessor() {
     }
 
     private companion object {
+        const val BATCHES_PER_SEC = 4
         const val MIN_FRAMES_TO_MEASURE = 1024
     }
 }
