@@ -160,6 +160,7 @@ impl BookLibrary {
         conn.execute_batch(crate::history::SCHEMA)?;
         migrate(&conn)?;
         crate::goals::prepare(&conn)?;
+        crate::hardcover::prepare(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 

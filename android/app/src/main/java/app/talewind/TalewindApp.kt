@@ -32,6 +32,8 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         private set
     lateinit var opened: OpenedFiles
         private set
+    lateinit var hardcover: Hardcover
+        private set
 
     /** Android can ask for cloud folders before [onCreate] has run. */
     val clouds by lazy { CloudAccounts(this) }
@@ -83,6 +85,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         linked = LinkedFolders(this)
         opened = OpenedFiles(this)
         opened.cleanUp()
+        hardcover = Hardcover(this)
         widgets.follow()
     }
 
