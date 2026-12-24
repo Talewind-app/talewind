@@ -308,7 +308,8 @@ private fun HistoryList(vm: PlayerViewModel, ui: PlayerUi, onJump: (Double) -> U
                 items(s.marks, key = { "${s.startedAt} ${it.at}" }) { m ->
                     val context = LocalContext.current
                     ListItem(
-                        modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(m.positionSecs) }.padding(start = 24.dp),
+                        modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(m.positionSecs) },
+                        leadingContent = { Spacer(Modifier.size(8.dp)) },
                         headlineContent = { Text(DateUtils.formatDateTime(context, m.at * 1000, DateUtils.FORMAT_SHOW_TIME)) },
                         supportingContent = chapterAt(ui.chapters, m.positionSecs)?.let { { Text(chapterName(ui, it.toInt()), maxLines = 1, overflow = TextOverflow.Ellipsis) } },
                         trailingContent = { Text(clock(m.positionSecs)) },
