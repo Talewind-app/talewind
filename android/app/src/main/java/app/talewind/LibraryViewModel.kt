@@ -24,7 +24,7 @@ data class LibraryUi(
     val folder: Folder? = null,
     val shelf: Shelf = Shelf(emptyList(), emptyList()),
     /** Opened from their own menu, instead of being in the way of the books being listened to. */
-    val clouds: List<CloudShelf> = emptyList(),
+    val linked: List<LinkedShelf> = emptyList(),
     /** Null while not searching. */
     val query: String? = null,
     val filter: BookFilter = BookFilter.ALL,
@@ -58,16 +58,16 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
         val s = _ui.value
         val folder = s.folder?.let { lib.folder(it.id) }
         val sort = settings.now.sortIn(folder?.id)
-        val clouds = app.talewind.linked.cloudShelves()
+        val linked = app.talewind.linked.shelves()
         val shelf = if (folder != null) {
             lib.shelf(folder.id, sort, s.filter, s.query.orEmpty())
         } else {
             val downloads = app.talewind.downloads.states.value.keys.toList()
-            lib.mainShelf(clouds.filter { it.apart }.map { it.folder.id }, downloads, sort, s.filter, s.query.orEmpty())
+            lib.mainShelf(linked.map { it.folder.id }, downloads, sort, s.filter, s.query.orEmpty())
         }
         val books = shelf.books.mapTo(HashSet()) { it.id }
         val folders = shelf.folders.mapTo(HashSet()) { it.id }
-        _ui.value = s.copy(folder = folder, sort = sort, shelf = shelf, clouds = clouds, books = s.books intersect books, folders = s.folders intersect folders)
+        _ui.value = s.copy(folder = folder, sort = sort, shelf = shelf, linked = linked, books = s.books intersect books, folders = s.folders intersect folders)
     }
 
     private fun changed() = app.talewind.libraryChanged()
@@ -78,7 +78,7 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** From the menu, which is there with a filter on too. */
-    fun openCloud(shelf: CloudShelf) {
+    fun openLinked(shelf: LinkedShelf) {
         _ui.update { it.copy(filter = BookFilter.ALL) }
         openFolder(shelf.folder)
     }

@@ -219,7 +219,7 @@ impl BookLibrary {
         Ok(Shelf { folders, books })
     }
 
-    /// The top level of the library without the folders in `apart` (cloud folders), which are opened from a
+    /// The top level of the library without the folders in `apart` (linked folders), which are opened from a
     /// menu of their own. Of their books, it shows the ones being listened to and the `kept` ones (downloads).
     /// A search still finds everything.
     pub fn main_shelf(&self, apart: &[i64], kept: &[i64], sort: SortBy, filter: BookFilter, query: String) -> Result<Shelf, LibraryError> {
@@ -500,17 +500,17 @@ mod tests {
     }
 
     #[test]
-    fn main_shelf_keeps_cloud_folders_apart() {
+    fn main_shelf_keeps_linked_folders_apart() {
         let l = lib();
-        let cloud = l.create_folder("Cloud".into(), None).unwrap();
-        let author = l.create_folder("Author".into(), Some(cloud)).unwrap();
+        let linked = l.create_folder("Linked".into(), None).unwrap();
+        let author = l.create_folder("Author".into(), Some(linked)).unwrap();
         let own = l.create_folder("Own".into(), None).unwrap();
         let [started, kept, idle, done, _loose, inside] = ["started", "kept", "idle", "done", "loose", "inside"].map(|t| add(&l, t, 100.0));
         l.move_items(&[started, kept, idle, done], &[], Some(author)).unwrap();
         l.move_items(&[inside], &[], Some(own)).unwrap();
         l.save_position(started, 50.0, 100.0, 10).unwrap();
         l.set_finished(&[done], true, 20).unwrap();
-        let shelf = |filter, query: &str| l.main_shelf(&[cloud], &[kept], SortBy::Recent, filter, query.into()).unwrap();
+        let shelf = |filter, query: &str| l.main_shelf(&[linked], &[kept], SortBy::Recent, filter, query.into()).unwrap();
 
         let all = shelf(BookFilter::All, "");
         assert_eq!(titles(&all), ["started", "kept", "loose"]);
