@@ -5,7 +5,7 @@ use crate::chapters::{chapters_of_files, natural_cmp, AudioFile};
 use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS};
 use crate::Chapter;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 pub(crate) const SCHEMA: &str = "
@@ -214,6 +214,34 @@ impl BookLibrary {
             books.retain(|b| below(b.folder_id) && (found(&b.title) || b.author.as_deref().is_some_and(found)));
         }
         books.retain(|b| matches(b, filter));
+        folders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+        sort_books(&mut books, sort);
+        Ok(Shelf { folders, books })
+    }
+
+    /// The top level of the library without the folders in `apart` (cloud folders), which are opened from a
+    /// menu of their own. Of their books, it shows the ones being listened to and the `kept` ones (downloads).
+    /// A search still finds everything.
+    pub fn main_shelf(&self, apart: &[i64], kept: &[i64], sort: SortBy, filter: BookFilter, query: String) -> Result<Shelf, LibraryError> {
+        if apart.is_empty() || !query.trim().is_empty() {
+            return self.shelf(None, sort, filter, query);
+        }
+        let (mut folders, mut books) = {
+            let c = self.conn();
+            (all_folders(&c)?, all_books(&c)?)
+        };
+        fill_totals(&mut folders, &books);
+        let parents: HashMap<i64, Option<i64>> = folders.iter().map(|f| (f.id, f.parent_id)).collect();
+        let kept: HashSet<i64> = kept.iter().copied().collect();
+        books.retain(|b| {
+            let shown = if ancestry(&parents, b.folder_id).iter().any(|f| apart.contains(f)) {
+                kept.contains(&b.id) || matches(b, BookFilter::InProgress) || filter == BookFilter::Finished
+            } else {
+                b.folder_id.is_none() || filter != BookFilter::All
+            };
+            shown && matches(b, filter)
+        });
+        folders.retain(|f| filter == BookFilter::All && f.parent_id.is_none() && !apart.contains(&f.id));
         folders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         sort_books(&mut books, sort);
         Ok(Shelf { folders, books })
@@ -469,6 +497,29 @@ mod tests {
 
     fn titles(s: &Shelf) -> Vec<&str> {
         s.books.iter().map(|b| b.title.as_str()).collect()
+    }
+
+    #[test]
+    fn main_shelf_keeps_cloud_folders_apart() {
+        let l = lib();
+        let cloud = l.create_folder("Cloud".into(), None).unwrap();
+        let author = l.create_folder("Author".into(), Some(cloud)).unwrap();
+        let own = l.create_folder("Own".into(), None).unwrap();
+        let [started, kept, idle, done, _loose, inside] = ["started", "kept", "idle", "done", "loose", "inside"].map(|t| add(&l, t, 100.0));
+        l.move_items(&[started, kept, idle, done], &[], Some(author)).unwrap();
+        l.move_items(&[inside], &[], Some(own)).unwrap();
+        l.save_position(started, 50.0, 100.0, 10).unwrap();
+        l.set_finished(&[done], true, 20).unwrap();
+        let shelf = |filter, query: &str| l.main_shelf(&[cloud], &[kept], SortBy::Recent, filter, query.into()).unwrap();
+
+        let all = shelf(BookFilter::All, "");
+        assert_eq!(titles(&all), ["started", "kept", "loose"]);
+        assert_eq!(all.folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Own"]);
+        assert_eq!(titles(&shelf(BookFilter::InProgress, "")), ["started"]);
+        assert_eq!(titles(&shelf(BookFilter::NotStarted, "")), ["inside", "kept", "loose"]);
+        assert_eq!(titles(&shelf(BookFilter::Finished, "")), ["done"]);
+        assert_eq!(titles(&shelf(BookFilter::All, "idle")), ["idle"]);
+        assert_eq!(l.shelf(Some(author), SortBy::Title, BookFilter::All, "".into()).unwrap().books.len(), 4);
     }
 
     #[test]

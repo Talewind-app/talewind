@@ -19,12 +19,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.talewind_core.AudioFile
+import uniffi.talewind_core.Folder
 import uniffi.talewind_core.LinkedFolder
 import uniffi.talewind_core.SeenEntry
 import uniffi.talewind_core.isOneBook
 import uniffi.talewind_core.isOneBookByName
 import uniffi.talewind_core.playOrder
 import java.io.IOException
+
+/** `apart` when the main library leaves the folder out. */
+data class CloudShelf(val folder: Folder, val apart: Boolean)
 
 /**
  * Folders that Talewind keeps checking for new books. They come from Android's folder picker, so they
@@ -82,6 +86,22 @@ class LinkedFolders(private val app: TalewindApp) {
             _folders.value = lib.linkedFolders()
             checkAll(listOf(link), asked = true)
         }
+    }
+
+    /**
+     * The library folders made for linked cloud folders. The library screen keeps them in a menu of their own, unless
+     * a folder on the phone shares one, as its books belong with the others.
+     */
+    fun cloudShelves(): List<CloudShelf> {
+        val links = lib.linkedFolders()
+        if (links.none { it.cloud }) return emptyList()
+        val tops = links.map { link ->
+            val tree = Uri.parse(link.uri)
+            val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)).toString()
+            link to lib.seenFolder(link.id, top)?.let(lib::folder)
+        }
+        val onPhone = tops.filter { !it.first.cloud }.mapNotNullTo(HashSet()) { it.second?.id }
+        return tops.filter { it.first.cloud }.mapNotNull { (_, folder) -> folder?.let { CloudShelf(it, it.id !in onPhone) } }.distinctBy { it.folder.id }
     }
 
     /** Ends the check that's going on. The books it found stay. */
@@ -168,7 +188,7 @@ class LinkedFolders(private val app: TalewindApp) {
         if (found > 0 || asked) app.libraryChanged()
         if (stopped) {
             message.value = "Stopped. “Check for new books” in the settings finds the rest."
-        } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else if (found == 1) "Added 1 book." else "Added $found books."
+        } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else (if (found == 1) "Added 1 book." else "Added $found books.") + if (links.any { it.cloud }) " Books in the cloud are under “Cloud folders”." else ""
     }
 
     /** The player belongs to the main thread. */

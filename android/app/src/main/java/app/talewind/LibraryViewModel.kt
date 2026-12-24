@@ -7,6 +7,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,6 +23,8 @@ data class LibraryUi(
     /** The folder on screen; null at the top level. */
     val folder: Folder? = null,
     val shelf: Shelf = Shelf(emptyList(), emptyList()),
+    /** Opened from their own menu, instead of being in the way of the books being listened to. */
+    val clouds: List<CloudShelf> = emptyList(),
     /** Null while not searching. */
     val query: String? = null,
     val filter: BookFilter = BookFilter.ALL,
@@ -43,16 +48,26 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
     val ui: StateFlow<LibraryUi> = _ui
     val message = MutableStateFlow<String?>(null)
 
-    init { viewModelScope.launch { app.talewind.libraryChanges.collect { load() } } }
+    init {
+        viewModelScope.launch { app.talewind.libraryChanges.collect { load() } }
+        // How far a download is doesn't matter here, only that there is one.
+        viewModelScope.launch { app.talewind.downloads.states.map { it.keys }.distinctUntilChanged().drop(1).collect { load() } }
+    }
 
     private fun load() {
         val s = _ui.value
         val folder = s.folder?.let { lib.folder(it.id) }
         val sort = settings.now.sortIn(folder?.id)
-        val shelf = lib.shelf(folder?.id, sort, s.filter, s.query.orEmpty())
+        val clouds = app.talewind.linked.cloudShelves()
+        val shelf = if (folder != null) {
+            lib.shelf(folder.id, sort, s.filter, s.query.orEmpty())
+        } else {
+            val downloads = app.talewind.downloads.states.value.keys.toList()
+            lib.mainShelf(clouds.filter { it.apart }.map { it.folder.id }, downloads, sort, s.filter, s.query.orEmpty())
+        }
         val books = shelf.books.mapTo(HashSet()) { it.id }
         val folders = shelf.folders.mapTo(HashSet()) { it.id }
-        _ui.value = s.copy(folder = folder, sort = sort, shelf = shelf, books = s.books intersect books, folders = s.folders intersect folders)
+        _ui.value = s.copy(folder = folder, sort = sort, shelf = shelf, clouds = clouds, books = s.books intersect books, folders = s.folders intersect folders)
     }
 
     private fun changed() = app.talewind.libraryChanged()
@@ -60,6 +75,12 @@ class LibraryViewModel(private val app: Application) : AndroidViewModel(app) {
     fun openFolder(folder: Folder?) {
         _ui.update { it.copy(folder = folder, query = null, books = emptySet(), folders = emptySet()) }
         load()
+    }
+
+    /** From the menu, which is there with a filter on too. */
+    fun openCloud(shelf: CloudShelf) {
+        _ui.update { it.copy(filter = BookFilter.ALL) }
+        openFolder(shelf.folder)
     }
 
     /** Leaves the selection, then the search, then the folder. */

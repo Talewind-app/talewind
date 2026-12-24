@@ -125,6 +125,7 @@ fun LibraryScreen(
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (ui.clouds.isNotEmpty()) CloudFolderMenu(ui.clouds, library)
                 filterNames.forEach { (f, name) -> FilterChip(selected = ui.filter == f, onClick = { library.filter(f) }, label = { Text(name) }) }
             }
             if (ui.shelf.books.isEmpty() && ui.shelf.folders.isEmpty()) {
@@ -134,6 +135,7 @@ fun LibraryScreen(
                         when {
                             !plain -> "No books found"
                             ui.folder != null -> "This folder is empty"
+                            ui.clouds.isNotEmpty() -> "Open “Cloud folders” to find a book. The ones you start or download show up here."
                             else -> "Tap + to add audiobooks, or the cloud to connect to Audiobookshelf, Jellyfin or Plex"
                         },
                         Modifier.padding(32.dp), textAlign = TextAlign.Center,
@@ -167,6 +169,22 @@ fun LibraryScreen(
     }
     if (askCloud) CloudFolderDialog(onDone = { askCloud = false }, onPick = tree::launch)
     ask?.let { Question(it, ui, library, onDone = { ask = null }) }
+}
+
+@Composable
+private fun CloudFolderMenu(clouds: List<CloudShelf>, library: LibraryViewModel) {
+    Box {
+        var open by remember { mutableStateOf(false) }
+        AssistChip(
+            onClick = { open = true },
+            label = { Text("Cloud folders") },
+            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, Modifier.size(18.dp)) },
+            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null, Modifier.size(18.dp)) },
+        )
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            clouds.forEach { c -> MenuItem(c.folder.name, Icons.Default.Folder) { open = false; library.openCloud(c) } }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
