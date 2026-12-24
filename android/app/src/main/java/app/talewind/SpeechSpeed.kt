@@ -54,6 +54,7 @@ private class Stretcher : BaseAudioProcessor() {
     /** Sound on its way to the core, in batches: calling it for every little buffer is slow enough to stutter. */
     private var batch = ByteArray(0)
     private var waiting = 0
+    private var endToGive = false
     private var playedFrames = 0L
     private var consumedFrames = 0L
 
@@ -81,8 +82,17 @@ private class Stretcher : BaseAudioProcessor() {
     }
 
     override fun onQueueEndOfStream() {
-        stretch?.let { give(it, pushBatch(it) + it.finish()) }
+        endToGive = stretch != null
     }
+
+    /** The end waits until it's asked for: until then the player may still be reading from the buffer it would go in. */
+    override fun getOutput(): ByteBuffer {
+        if (endToGive) stretch?.let { give(it, pushBatch(it) + it.finish()) }
+        endToGive = false
+        return super.getOutput()
+    }
+
+    override fun isEnded() = super.isEnded() && !endToGive
 
     private fun pushBatch(to: SpeechStretch): ByteArray {
         val sound = batch.copyOf(waiting)
@@ -101,6 +111,7 @@ private class Stretcher : BaseAudioProcessor() {
         stretch = if (isActive) SpeechStretch(inputAudioFormat.sampleRate.toUInt(), inputAudioFormat.channelCount.toUInt(), speed) else null
         batch = if (isActive) ByteArray(inputAudioFormat.sampleRate / BATCHES_PER_SEC * inputAudioFormat.bytesPerFrame) else ByteArray(0)
         waiting = 0
+        endToGive = false
         playedFrames = 0
         consumedFrames = 0
     }
