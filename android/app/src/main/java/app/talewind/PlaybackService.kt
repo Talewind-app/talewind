@@ -113,6 +113,7 @@ class PlaybackService : MediaLibraryService() {
             session?.let { onUpdateNotification(it, player.playWhenReady) }
         }
         player.addListener(PlaceKeeper())
+        player.addListener(HistoryKeeper())
         player.addListener(Playlist())
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) = paceDownloads()
@@ -150,7 +151,10 @@ class PlaybackService : MediaLibraryService() {
             var chapter: UInt? = null
             while (true) {
                 delay(SAVE_EVERY_MS)
-                if (player.isPlaying) savePlace(send = ++n % SEND_EVERY_SAVES == 0)
+                if (player.isPlaying) {
+                    savePlace(send = ++n % SEND_EVERY_SAVES == 0)
+                    noteListening(fresh = false)
+                }
                 val now = chapterAt(chapters, player.bookPositionSecs)
                 if (now != chapter) {
                     chapter = now
@@ -593,6 +597,31 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /** Writes down what was listened to and when, for the listening history. */
+    private inner class HistoryKeeper : Player.Listener {
+        private var listening = false
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying || listening) noteListening(fresh = isPlaying)
+            listening = isPlaying
+        }
+
+        override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+            // Playing on into the book's next file, or past a silence, is no jump.
+            val jumped = reason == Player.DISCONTINUITY_REASON_SEEK || old.mediaItem?.bookId != new.mediaItem?.bookId
+            if (!listening || !jumped) return
+            noteListening(old.mediaItem, old.positionMs, fresh = false)
+            noteListening(new.mediaItem, new.positionMs, fresh = true)
+        }
+    }
+
+    private fun noteListening(fresh: Boolean) = noteListening(player.currentMediaItem, player.currentPosition, fresh)
+
+    private fun noteListening(item: MediaItem?, positionMs: Long, fresh: Boolean) {
+        val bookId = item?.bookId ?: return
+        library.noteListening(bookId, item.startSecs + positionMs / 1000.0, System.currentTimeMillis() / 1000, fresh)
+    }
+
     /** Moving while paused has no later save to rely on. It's sent once the person has stopped moving. */
     private fun keepPausedMove(bookId: Long) {
         val saved = library.book(bookId)?.positionSecs ?: return
@@ -646,7 +675,10 @@ class PlaybackService : MediaLibraryService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onDestroy() {
-        if (player.isPlaying) savePlace(send = true)
+        if (player.isPlaying) {
+            savePlace(send = true)
+            noteListening(fresh = false)
+        }
         sleep.release()
         scope.cancel()
         talewind.sleep.value = SleepTimer.Off
