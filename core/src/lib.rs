@@ -8,6 +8,7 @@ pub mod goals;
 pub mod hardcover;
 pub mod history;
 pub mod stats;
+pub mod cue;
 pub mod library;
 pub mod pdfs;
 pub mod linked;

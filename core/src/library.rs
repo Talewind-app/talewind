@@ -162,6 +162,7 @@ impl BookLibrary {
         crate::goals::prepare(&conn)?;
         crate::hardcover::prepare(&conn)?;
         crate::pdfs::prepare(&conn)?;
+        crate::cue::prepare(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
