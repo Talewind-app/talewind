@@ -270,7 +270,7 @@ fn time(s: &str) -> Option<f64> {
 }
 
 /// Newer ones are UTF-8 or UTF-16, older ones are in the Western Windows alphabet.
-fn decode(data: &[u8]) -> String {
+pub(crate) fn decode(data: &[u8]) -> String {
     let wide = |d: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&d.chunks_exact(2).map(|p| f([p[0], p[1]])).collect::<Vec<_>>());
     match data {
         [0xFF, 0xFE, rest @ ..] => wide(rest, u16::from_le_bytes),

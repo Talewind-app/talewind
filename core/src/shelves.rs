@@ -509,6 +509,7 @@ impl BookLibrary {
             crate::history::move_to_joined(&tx, b.id, id, *offset)?;
             crate::goals::forget_part(&tx, b.id, id)?;
             crate::pdfs::copy_to(&tx, b.id, id)?;
+            crate::ebook::copy_to(&tx, b.id, id)?;
             crate::skips::copy_to(&tx, b.id, id)?;
             tx.execute("DELETE FROM books WHERE id = ?1", [b.id])?;
         }
@@ -549,6 +550,7 @@ impl BookLibrary {
             )?;
             if i == 0 {
                 crate::pdfs::copy_to(&tx, id, part)?;
+                crate::ebook::copy_to(&tx, id, part)?;
             }
             crate::skips::copy_to(&tx, id, part)?;
             crate::history::move_to_part(&tx, id, part, start, end, i == files.len() - 1)?;

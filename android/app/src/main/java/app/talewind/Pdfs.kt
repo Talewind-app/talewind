@@ -132,13 +132,6 @@ class Pdfs(private val app: TalewindApp) {
         }
     }
 
-    private fun canSeek(fd: ParcelFileDescriptor) = try {
-        Os.lseek(fd.fileDescriptor, 0, OsConstants.SEEK_SET)
-        true
-    } catch (e: ErrnoException) {
-        false
-    }
-
     private fun save(from: InputStream, to: File) {
         root.mkdirs()
         val part = File(root, "${to.name}.part")
@@ -149,6 +142,14 @@ class Pdfs(private val app: TalewindApp) {
             part.delete()
         }
     }
+}
+
+/** Whether a file can be read in place. From the cloud, they come as a stream. */
+fun canSeek(fd: ParcelFileDescriptor) = try {
+    Os.lseek(fd.fileDescriptor, 0, OsConstants.SEEK_SET)
+    true
+} catch (e: ErrnoException) {
+    false
 }
 
 /** An open PDF. Android draws one page at a time. */
