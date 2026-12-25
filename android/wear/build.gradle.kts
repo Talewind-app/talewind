@@ -6,14 +6,15 @@ plugins {
 
 android {
     namespace = "app.talewind.wear"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         // The same name and key as on the phone, or the two can't talk to each other.
         applicationId = "app.talewind"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // On Google Play the watch app belongs to the same listing, where every number has to be different.
+        versionCode = 1_000_000 + providers.gradleProperty("talewindVersionCode").get().toInt()
+        versionName = providers.gradleProperty("talewindVersionName").get()
     }
     signingConfigs {
         getByName("debug") {

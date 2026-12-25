@@ -14,13 +14,15 @@ val commit = runCatching {
 
 android {
     namespace = "app.talewind"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
         applicationId = "app.talewind"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 36
+        versionCode = providers.gradleProperty("talewindVersionCode").get().toInt()
+        versionName = providers.gradleProperty("talewindVersionName").get()
+        // The Rust core is only built for these. Without this, 32-bit phones could install Talewind but not open it.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("String", "DROPBOX_APP_KEY", "\"${providers.gradleProperty("dropboxAppKey").getOrElse("")}\"")
         buildConfigField("String", "REPORT_REPO", "\"${providers.gradleProperty("reportRepo").getOrElse("")}\"")
         buildConfigField("String", "COMMIT", "\"$commit\"")
@@ -72,7 +74,7 @@ dependencies {
     implementation("androidx.media3:media3-datasource:$media3")
     implementation("androidx.media3:media3-transformer:$media3")
     implementation("androidx.work:work-runtime:2.10.0")
-    implementation("net.java.dev.jna:jna:5.15.0@aar")
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
