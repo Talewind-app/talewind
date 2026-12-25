@@ -167,6 +167,7 @@ private fun Artwork(vm: PlayerViewModel, ui: PlayerUi, video: Float?, modifier: 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (Panel) -> Unit) {
     val book = ui.book ?: return
@@ -191,7 +192,8 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
                 Icon(Icons.Default.SkipNext, "Next chapter", Modifier.size(32.dp))
             }
         }
-        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        // Wraps, as large text doesn't fit beside each other on a small phone.
+        FlowRow(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(onClick = { onPanel(Panel.Speed) }) { Text(speedText(ui.speed), Modifier.semantics { contentDescription = "Speed, ${speedText(ui.speed)}" }) }
             TextButton(onClick = { onPanel(Panel.Sleep) }) {
                 Icon(Icons.Default.Bedtime, sleepLabel(ui.sleep))
@@ -199,7 +201,7 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
             }
             TextButton(onClick = { onPanel(Panel.Chapters) }, enabled = ui.chapters.isNotEmpty()) {
                 Icon(Icons.AutoMirrored.Filled.List, contentDescription = null)
-                Text("Chapters", Modifier.padding(start = 6.dp))
+                Text("Chapters", Modifier.padding(start = 6.dp), softWrap = false)
             }
         }
     }
@@ -231,7 +233,7 @@ fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onMove: () -> Unit
         } else {
             "${(100 * at / length).toInt()}%"
         }
-        Text(middle, Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
+        Text(middle, Modifier.weight(1f).padding(horizontal = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
         Text(if (prefs.remainingTime) "-${clock((length - at) / ui.realSpeed)}" else clock(length), style = MaterialTheme.typography.bodySmall)
     }
 }
