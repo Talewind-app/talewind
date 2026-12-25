@@ -121,6 +121,7 @@ class PlaybackService : MediaLibraryService() {
             override fun onEvents(player: Player, events: Player.Events) {
                 paceDownloads()
                 talewind.widgets.refresh()
+                talewind.watch.refresh()
             }
             override fun onPlaybackParametersChanged(parameters: PlaybackParameters) = showButtons()
         })
@@ -168,6 +169,7 @@ class PlaybackService : MediaLibraryService() {
                     noteListening(fresh = false)
                 }
                 if (player.isPlaying) talewind.widgets.refresh()
+                if (player.isPlaying) talewind.watch.refresh()
                 val now = chapterAt(chapters, player.bookPositionSecs)
                 if (now != chapter) {
                     chapter = now
@@ -705,6 +707,7 @@ class PlaybackService : MediaLibraryService() {
         talewind.playing = null
         talewind.widgetPressed = null
         talewind.widgets.refresh()
+        talewind.watch.refresh()
         talewind.downloads.pace.value = DownloadPace.FULL
         boost?.release()
         session?.release()

@@ -30,26 +30,7 @@ import uniffi.talewind_core.chapterAt
 class PlayerWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         val button = WidgetButton.entries.find { it.action == intent.action } ?: return super.onReceive(context, intent)
-        // The player has it from here if a book is loaded.
-        if (context.talewind.widgetPressed?.invoke(button) == true) return
-        when (button) {
-            // The same way in as a press on headphones, which gets the last book ready first.
-            WidgetButton.Play -> ContextCompat.startForegroundService(
-                context,
-                Intent(Intent.ACTION_MEDIA_BUTTON).setClass(context, PlaybackService::class.java)
-                    .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)),
-            )
-            WidgetButton.Back -> movePlace(context, -context.talewind.settings.now.skipBackSecs)
-            WidgetButton.Forward -> movePlace(context, context.talewind.settings.now.skipForwardSecs)
-        }
-    }
-
-    /** Skipping in a book that isn't loaded moves its saved place, without starting it. */
-    private fun movePlace(context: Context, secs: Int) {
-        val book = context.library.lastBook() ?: return
-        val end = book.durationSecs.takeIf { it > 0 } ?: Double.MAX_VALUE
-        context.library.savePosition(book.id, (book.positionSecs + secs).coerceIn(0.0, end), 0.0, System.currentTimeMillis() / 1000)
-        context.talewind.libraryChanged()
+        pressButton(context, button)
     }
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = context.talewind.widgets.refresh(again = true)
@@ -62,6 +43,30 @@ enum class WidgetButton {
     Back, Play, Forward;
 
     val action = "app.talewind.widget.$name"
+}
+
+/** For the widget and the watch, which also work while Talewind is closed. */
+fun pressButton(context: Context, button: WidgetButton) {
+    // The player has it from here if a book is loaded.
+    if (context.talewind.widgetPressed?.invoke(button) == true) return
+    when (button) {
+        // The same way in as a press on headphones, which gets the last book ready first.
+        WidgetButton.Play -> ContextCompat.startForegroundService(
+            context,
+            Intent(Intent.ACTION_MEDIA_BUTTON).setClass(context, PlaybackService::class.java)
+                .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY)),
+        )
+        WidgetButton.Back -> movePlace(context, -context.talewind.settings.now.skipBackSecs)
+        WidgetButton.Forward -> movePlace(context, context.talewind.settings.now.skipForwardSecs)
+    }
+}
+
+/** Skipping in a book that isn't loaded moves its saved place, without starting it. */
+private fun movePlace(context: Context, secs: Int) {
+    val book = context.library.lastBook() ?: return
+    val end = book.durationSecs.takeIf { it > 0 } ?: Double.MAX_VALUE
+    context.library.savePosition(book.id, (book.positionSecs + secs).coerceIn(0.0, end), 0.0, System.currentTimeMillis() / 1000)
+    context.talewind.libraryChanged()
 }
 
 /** Keeps the widgets on the home screen up to date. Only used on the main thread. */

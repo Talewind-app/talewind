@@ -8,6 +8,7 @@ Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer
 - `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clear speech above 2×, shorter pauses, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
 - `android/`: Kotlin + Jetpack Compose app, Media3 ExoPlayer for playback.
 - `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, shorter silences, colors, app icons) in Talewind.
+- `android/wear/`: Talewind for Wear OS watches, which controls the player on the phone.  `android/shared/` holds what the two say to each other.
 
 ## Cloud storage
 Library menu + > *Add a cloud folder* opens Android's own folder picker, so any app that shares its folders there works, such as pCloud's. Install the app, sign in to it, and it's in the picker's menu. iCloud has no Android app. [Round Sync](https://roundsync.com) (free) connects to many other services and shares them too. Cloud books download when played.
@@ -23,7 +24,7 @@ Talewind shows up in Android Auto by itself once it's installed from Google Play
 ## Roadmap
 1. Local player: import (files, linked folders that pick up new books, cloud folders, files from other apps, multi-file books, video, PDFs that come with a book, its ebook that can follow the audio, chapters from .cue files), folders, your own order, chapters, bookmarks, listening history, sleep timer, speed, autoplay. In.
 2. Servers: Audiobookshelf, Jellyfin and Plex (browse by title, author and series, stream, two-way progress, Cloudflare Access, background downloads) are in.
-3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too.  Books can be linked to Hardcover.  Podcasts have a section of their own. Next: shake to resume, Wear OS.
+3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too.  Books can be linked to Hardcover.  Podcasts have a section of their own. A Wear OS app controls the player on the phone.  Next: playing books on the watch itself.
 4. Optional cloud sync (own backend).
 5. iPhone app on the same core.
 
