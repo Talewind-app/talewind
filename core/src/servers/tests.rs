@@ -378,9 +378,28 @@ fn plex_only_wins_when_clearly_later() {
     lib.save_position(id, 10.0, 100.0, 1000).unwrap();
     let at = |secs: i64| Some(RemoteProgress { position_secs: 5.0, finished: false, updated_ms: secs * 1000 });
     let pending = lib.book(id).unwrap().unwrap();
-    assert_eq!(decide(&pending, at(1010)), SyncAction::Push);
-    assert!(matches!(decide(&pending, at(2000)), SyncAction::Pull(_)));
+    assert_eq!(decide(&pending, at(1010), false), SyncAction::Push);
+    assert!(matches!(decide(&pending, at(2000), false), SyncAction::Pull(_)));
     lib.mark_synced(&pending, 1001).unwrap();
     let settled = lib.book(id).unwrap().unwrap();
-    assert_eq!(decide(&settled, at(1002)), SyncAction::Nothing);
+    assert_eq!(decide(&settled, at(1002), false), SyncAction::Nothing);
+}
+
+#[test]
+fn a_late_arrival_of_an_older_place_is_put_right() {
+    let (c, fake, _) = sign_in(Fake::default());
+    let (lib, id) = library_with_book();
+    let stamp = |secs: i64, at: f64| json!({ "currentTime": at, "isFinished": false, "lastUpdate": secs * 1000 });
+    for (at, place) in [(1000, 40.0), (1060, 80.0)] {
+        lib.save_position(id, place, 100.0, at).unwrap();
+        c.push_progress(lib.clone(), id).unwrap();
+    }
+    // The first one was still on its way.
+    fake.lock().unwrap().progress.insert("b1".into(), stamp(1000, 40.0));
+    assert_eq!(c.sync_book(lib.clone(), id).unwrap().position_secs, 80.0);
+    assert_eq!(fake.lock().unwrap().progress["b1"]["currentTime"], json!(80.0));
+
+    // Another player's place still counts, even when its clock is behind.
+    fake.lock().unwrap().progress.insert("b1".into(), stamp(1030, 20.0));
+    assert_eq!(c.sync_book(lib.clone(), id).unwrap().position_secs, 20.0);
 }
