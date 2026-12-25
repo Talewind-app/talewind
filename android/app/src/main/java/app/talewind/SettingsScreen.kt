@@ -24,7 +24,7 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenStats: () -> Unit, onOpenStorage: () -> Unit) {
+fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenStats: () -> Unit, onOpenStorage: () -> Unit, onReport: () -> Unit) {
     val app = LocalContext.current.talewind
     val settings = app.settings
     val p by settings.prefs.collectAsState()
@@ -104,6 +104,13 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
                 if (supporter || v == ColorChoice.Standard) settings.update { it.copy(colors = v) } else showSupporter = true
             }
             ListItem(modifier = Modifier.clickable { showIcons = true }, headlineContent = { Text("App icon") })
+
+            Heading("Help")
+            ListItem(
+                modifier = Modifier.clickable(onClick = onReport),
+                headlineContent = { Text("Report a problem") },
+                supportingContent = { Text("Tell what went wrong, and send it with the details that help to fix it.") },
+            )
 
             Heading("Support Talewind")
             if (supporter) {

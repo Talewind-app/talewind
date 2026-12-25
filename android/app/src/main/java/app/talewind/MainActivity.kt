@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         talewind.onScreen = true
+        FreezeWatch.start()
         vm.syncWithServers()
         talewind.linked.check(asked = false)
         Genres.look(talewind)
@@ -61,11 +62,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         talewind.onScreen = false
+        FreezeWatch.stop()
         super.onStop()
     }
 }
 
-private enum class Screen { Library, Server, Settings, Stats, Storage }
+private enum class Screen { Library, Server, Settings, Stats, Storage, Report }
 
 @Composable
 fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: ServerViewModel) {
@@ -95,12 +97,14 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         vm.play(book)
     }
     val pdf by app.pdfs.open.collectAsState()
+    OfferCrashReport { screen = Screen.Report }
     val toLibrary = { screen = Screen.Library }
     when {
         pdf != null -> pdf?.let { PdfScreen(it) }
+        screen == Screen.Report -> BugReportScreen(onBack = { screen = Screen.Settings })
         showPlayer -> PlayerScreen(vm, snackbar)
         screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
-        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage })
+        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
         screen == Screen.Storage -> StorageScreen(onBack = { screen = Screen.Settings })
         screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
         else -> LibraryScreen(library, vm, snackbar, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })

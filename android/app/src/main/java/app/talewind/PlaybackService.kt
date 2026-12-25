@@ -115,6 +115,7 @@ class PlaybackService : MediaLibraryService() {
         player.addListener(PlaceKeeper())
         player.addListener(HistoryKeeper())
         player.addListener(Playlist())
+        player.addListener(PlayerLog(player))
         player.addListener(edges)
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
@@ -563,6 +564,7 @@ class PlaybackService : MediaLibraryService() {
             val loaded = try {
                 talewind.loader.load(next.id)
             } catch (e: ServerException) {
+                AppLog.w("Couldn't go on with book ${next.id}", e)
                 null
             } catch (e: NotReady) {
                 null
@@ -684,7 +686,7 @@ class PlaybackService : MediaLibraryService() {
         val client = lib.book(bookId)?.let(talewind.servers::clientFor) ?: return
         talewind.backgroundScope.launch {
             // Unsent progress stays marked in the library and goes out with the next send or sync.
-            runCatching { client.pushProgress(lib, bookId) }
+            runCatching { client.pushProgress(lib, bookId) }.onFailure { AppLog.w("Couldn't send the place in book $bookId", it) }
             talewind.libraryChanged()
         }
     }

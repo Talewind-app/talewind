@@ -193,5 +193,5 @@ class Downloads(private val context: Context) {
         }
     }
 
-    private companion object { const val WORK = "downloads" }
+    companion object { const val WORK = "downloads" }
 }

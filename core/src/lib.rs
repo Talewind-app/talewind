@@ -13,6 +13,7 @@ pub mod library;
 pub mod skips;
 pub mod pdfs;
 pub mod linked;
+pub mod report;
 pub mod servers;
 pub mod shelves;
 pub mod sleep_timer;

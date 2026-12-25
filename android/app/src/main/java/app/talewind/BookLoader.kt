@@ -81,7 +81,7 @@ class BookLoader(private val context: Context) {
         val saved = lib.chapters(book.id)
         // The book plays without chapters if only they fail.
         val fetched = async { runCatching { client.chapters(itemId) }.getOrDefault(emptyList()) }
-        val synced = async { try { client.syncBook(lib, book.id) } catch (e: ServerException) { lib.book(book.id) } }
+        val synced = async { try { client.syncBook(lib, book.id) } catch (e: ServerException) { AppLog.w("Couldn't sync book ${book.id}", e); lib.book(book.id) } }
         val tracks = client.tracks(itemId)
         val chapters = fetched.await().ifEmpty {
             if (tracks.size > 1) tracks.mapIndexed { i, t -> Chapter("Part ${i + 1}", t.startSecs, t.durationSecs) } else emptyList()
@@ -106,7 +106,7 @@ class BookLoader(private val context: Context) {
         // Outlives the wait: a request can't be stopped halfway, and may still deliver what was played here.
         val asking = context.talewind.backgroundScope.async {
             val start = SystemClock.elapsedRealtime()
-            val now = runCatching { client.syncBook(lib, book.id) }.getOrNull()
+            val now = runCatching { client.syncBook(lib, book.id) }.onFailure { AppLog.w("Couldn't sync book ${book.id}", it) }.getOrNull()
             val inTime = now != null && SystemClock.elapsedRealtime() - start < SERVER_WAIT_MS
             if (inTime) slow -= client.kind() else slow += client.kind()
             now

@@ -108,7 +108,7 @@ class Clips(private val app: TalewindApp) {
     }
 
     fun share(context: Context, book: Book, from: Double, clip: File) {
-        val uri = FileProvider.getUriForFile(app, "${app.packageName}.clips", clip)
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.shared", clip)
         val send = Intent(Intent.ACTION_SEND).setType("audio/mp4")
             .putExtra(Intent.EXTRA_STREAM, uri)
             .putExtra(Intent.EXTRA_TEXT, "From “${book.title}”" + book.author?.let { " by $it" }.orEmpty() + ", at ${clock(from)}")
