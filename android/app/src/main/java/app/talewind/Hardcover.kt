@@ -18,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -157,10 +156,7 @@ private fun KeyDialog(hardcover: Hardcover, onDone: () -> Unit) {
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     ?: Text("Copy your API key from your account settings on Hardcover's website, and paste it here. Treat it like a password.")
                 TextButton(onClick = { runCatching { links.openUri("https://hardcover.app/account/api") } }) { Text("Open Hardcover's website") }
-                OutlinedTextField(
-                    key, { key = it; error = null }, label = { Text("API key") }, singleLine = true, isError = error != null,
-                    visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
-                )
+                SecretField("API key", key, { key = it; error = null }, isError = error != null)
             }
         },
         confirmButton = {
