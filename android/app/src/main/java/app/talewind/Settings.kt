@@ -50,6 +50,8 @@ data class Prefs(
     val lastSleep: Int = 0,
     /** The player's slider and times cover the chapter instead of the whole book. */
     val chapterContext: Boolean = true,
+    /** A thin bar for the whole book, under the one for the chapter. */
+    val bookBar: Boolean = true,
     val remainingTime: Boolean = true,
     val keepScreenOn: Boolean = false,
     val openPlayerOnLaunch: Boolean = false,
@@ -97,7 +99,7 @@ class Settings(context: Context) {
             .putBoolean("shakeResetsSleep", p.shakeResetsSleep).putString("shakeStrength", p.shakeStrength.name)
             .putBoolean("pressResetsSleep", p.pressResetsSleep).putInt("sleepFade", p.sleepFadeSecs)
             .putBoolean("sleepChime", p.sleepChime).putBoolean("sleepBuzz", p.sleepBuzz).putInt("sleepRewind", p.sleepRewindSecs)
-            .putBoolean("chapterContext", p.chapterContext).putBoolean("remainingTime", p.remainingTime)
+            .putBoolean("chapterContext", p.chapterContext).putBoolean("bookBar", p.bookBar).putBoolean("remainingTime", p.remainingTime)
             .putBoolean("keepScreenOn", p.keepScreenOn).putBoolean("openPlayer", p.openPlayerOnLaunch)
             .putBoolean("showVideo", p.showVideo).putBoolean("smallWindow", p.smallWindow)
             .putBoolean("autoDownload", p.autoDownload).putBoolean("wifiOnly", p.downloadOnWifiOnly)
@@ -134,6 +136,7 @@ class Settings(context: Context) {
             sleepBuzz = store.getBoolean("sleepBuzz", d.sleepBuzz),
             sleepRewindSecs = store.getInt("sleepRewind", d.sleepRewindSecs),
             chapterContext = store.getBoolean("chapterContext", d.chapterContext),
+            bookBar = store.getBoolean("bookBar", d.bookBar),
             remainingTime = store.getBoolean("remainingTime", d.remainingTime),
             keepScreenOn = store.getBoolean("keepScreenOn", d.keepScreenOn),
             openPlayerOnLaunch = store.getBoolean("openPlayer", d.openPlayerOnLaunch),

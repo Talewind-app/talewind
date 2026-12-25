@@ -2,6 +2,7 @@ package app.talewind
 
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -27,6 +28,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -235,6 +238,36 @@ fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onMove: () -> Unit
         }
         Text(middle, Modifier.weight(1f).padding(horizontal = 8.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
         Text(if (prefs.remainingTime) "-${clock((length - at) / ui.realSpeed)}" else clock(length), style = MaterialTheme.typography.bodySmall)
+    }
+    if (chapter != null && prefs.bookBar && ui.chapters.size > 1) BookBar(ui, start + at)
+}
+
+/** How far the whole book is, with a gap where each chapter starts. */
+@Composable
+private fun BookBar(ui: PlayerUi, at: Double) {
+    val length = ui.durationSecs.coerceAtLeast(1.0)
+    val done = (at / length).toFloat().coerceIn(0f, 1f)
+    val played = MaterialTheme.colorScheme.primary
+    val rest = MaterialTheme.colorScheme.surfaceContainerHighest
+    Canvas(
+        Modifier.padding(vertical = 8.dp).fillMaxWidth().height(4.dp).semantics {
+            contentDescription = "Whole book"
+            stateDescription = "${(100 * done).toInt()}%"
+        },
+    ) {
+        val gap = 2.dp.toPx()
+        // With very many chapters the bar would be mostly gaps, so it has none.
+        val starts = if (size.width / ui.chapters.size < 3 * gap) emptyList() else ui.chapters.drop(1).map { (it.start / length).toFloat() * size.width }
+        val edges = listOf(0f) + starts + size.width
+        edges.zipWithNext().forEachIndexed { i, (from, next) ->
+            val to = if (i < starts.size) next - gap else next
+            // Chapters shorter than the gap have nothing to show.
+            if (to > from) {
+                drawRect(rest, Offset(from, 0f), Size(to - from, size.height))
+                val until = (done * size.width).coerceAtMost(to)
+                if (until > from) drawRect(played, Offset(from, 0f), Size(until - from, size.height))
+            }
+        }
     }
 }
 
