@@ -35,7 +35,7 @@ fun serverBookItems(book: Book, tracks: List<ServerTrack>, coverUrl: String?): L
 }
 
 /** The feed can be wrong about the length, so the player finds out by itself. */
-fun episodeItem(book: Book, episode: Episode): MediaItem = bookItem(book, episode.audio, 0.0, 0.0, episode.picture)
+fun episodeItem(book: Book, episode: Episode, downloaded: String?): MediaItem = bookItem(book, downloaded ?: episode.audio, 0.0, 0.0, episode.picture)
 
 /** The same for each file of the book, and the same as in [CarLibrary], so that cars can mark what's playing. */
 fun bookMediaId(bookId: Long) = "book:$bookId"

@@ -49,6 +49,8 @@ pub struct Podcast {
     pub fresh: u32,
     /// When the newest episode came out, in Unix seconds.
     pub latest: Option<i64>,
+    /// Whether new episodes download by themselves.
+    pub auto_download: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -81,7 +83,8 @@ pub(crate) fn prepare(c: &Connection) -> rusqlite::Result<()> {
            about TEXT NOT NULL,
            picture TEXT,
            etag TEXT,
-           modified TEXT
+           modified TEXT,
+           auto_download INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS episodes (
            id INTEGER PRIMARY KEY,
@@ -97,13 +100,18 @@ pub(crate) fn prepare(c: &Connection) -> rusqlite::Result<()> {
            fresh INTEGER NOT NULL,
            UNIQUE (podcast_id, guid)
          );",
-    )
+    )?;
+    // Test builds had podcasts before they could download.
+    if !c.prepare("SELECT 1 FROM pragma_table_info('podcasts') WHERE name = 'auto_download'")?.exists([])? {
+        c.execute_batch("ALTER TABLE podcasts ADD COLUMN auto_download INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
 }
 
 const PODCAST: &str = "SELECT id, url, title, author, about, picture,
     (SELECT COUNT(*) FROM episodes WHERE podcast_id = p.id),
     (SELECT COUNT(*) FROM episodes WHERE podcast_id = p.id AND fresh),
-    (SELECT MAX(published) FROM episodes WHERE podcast_id = p.id) AS latest
+    (SELECT MAX(published) FROM episodes WHERE podcast_id = p.id) AS latest, auto_download
   FROM podcasts p";
 
 fn row_to_podcast(r: &rusqlite::Row) -> rusqlite::Result<Podcast> {
@@ -117,6 +125,7 @@ fn row_to_podcast(r: &rusqlite::Row) -> rusqlite::Result<Podcast> {
         episodes: r.get(6)?,
         fresh: r.get(7)?,
         latest: r.get(8)?,
+        auto_download: r.get(9)?,
     })
 }
 
@@ -181,21 +190,28 @@ impl BookLibrary {
         self.podcast_at(&url)?.ok_or(PodcastError::NotAFeed)
     }
 
-    /// Looks for new episodes, and returns how many there are.
-    pub fn refresh_podcast(&self, id: i64) -> Result<u32, PodcastError> {
+    /// Looks for new episodes, and returns them, newest first.
+    pub fn refresh_podcast(&self, id: i64) -> Result<Vec<Episode>, PodcastError> {
         type Known = (String, Option<String>, Option<String>);
         let known: Option<Known> = self
             .conn()
             .query_row("SELECT url, etag, modified FROM podcasts WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .optional()?;
-        let Some((url, etag, modified)) = known else { return Ok(0) };
-        let Some(answer) = fetch(&agent(), &url, etag.as_deref(), modified.as_deref())? else { return Ok(0) };
+        let Some((url, etag, modified)) = known else { return Ok(vec![]) };
+        let Some(answer) = fetch(&agent(), &url, etag.as_deref(), modified.as_deref())? else { return Ok(vec![]) };
         let feed = read_feed(&answer.text).ok_or(PodcastError::NotAFeed)?;
         let mut c = self.conn();
         let t = c.transaction()?;
         // It may have been unfollowed while the feed was on its way.
         let still: bool = t.query_row("SELECT EXISTS (SELECT 1 FROM podcasts WHERE id = ?1)", [id], |r| r.get(0))?;
-        let new = if still { store(&t, id, &feed, &answer, true)? } else { 0 };
+        let before: i64 = t.query_row("SELECT COALESCE(MAX(id), 0) FROM episodes WHERE podcast_id = ?1", [id], |r| r.get(0))?;
+        if still {
+            store(&t, id, &feed, &answer, true)?;
+        }
+        let new = t
+            .prepare(&format!("{EPISODE} WHERE e.podcast_id = ?1 AND e.id > ?2 ORDER BY e.published IS NULL, e.published DESC, e.id"))?
+            .query_map([id, before], row_to_episode)?
+            .collect::<Result<_, _>>()?;
         t.commit()?;
         Ok(new)
     }
@@ -253,6 +269,11 @@ impl BookLibrary {
         Ok(all)
     }
 
+    pub fn set_podcast_auto_download(&self, id: i64, on: bool) -> Result<(), LibraryError> {
+        self.conn().execute("UPDATE podcasts SET auto_download = ?2 WHERE id = ?1", params![id, on])?;
+        Ok(())
+    }
+
     /// You've looked at its episodes, so none of them are new any more.
     pub fn podcast_seen(&self, id: i64) -> Result<(), LibraryError> {
         self.conn().execute("UPDATE episodes SET fresh = 0 WHERE podcast_id = ?1 AND fresh", [id])?;
@@ -267,13 +288,11 @@ impl BookLibrary {
 }
 
 /// Episodes that are no longer in the feed stay: many feeds only list the latest ones.
-fn store(c: &Connection, id: i64, feed: &Feed, answer: &Answer, fresh: bool) -> rusqlite::Result<u32> {
+fn store(c: &Connection, id: i64, feed: &Feed, answer: &Answer, fresh: bool) -> rusqlite::Result<()> {
     c.execute(
         "UPDATE podcasts SET title = ?2, author = ?3, about = ?4, picture = ?5, etag = ?6, modified = ?7 WHERE id = ?1",
         params![id, feed.title, feed.author, feed.about, feed.picture, answer.etag, answer.modified],
     )?;
-    let count = || c.query_row("SELECT COUNT(*) FROM episodes WHERE podcast_id = ?1", [id], |r| r.get::<_, u32>(0));
-    let before = count()?;
     let mut s = c.prepare(
         "INSERT INTO episodes (podcast_id, guid, title, about, audio, video, published, duration, picture, fresh)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -283,7 +302,7 @@ fn store(c: &Connection, id: i64, feed: &Feed, answer: &Answer, fresh: bool) -> 
     for e in &feed.episodes {
         s.execute(params![id, e.guid, e.title, e.about, e.audio, e.video, e.published, e.duration_secs, e.picture, fresh])?;
     }
-    Ok(count()? - before)
+    Ok(())
 }
 
 struct Answer {
@@ -773,11 +792,11 @@ mod tests {
         let p = l.follow_podcast(format!("{base}/")).unwrap();
         assert_eq!((p.url.clone(), p.episodes, p.fresh, p.latest), (format!("{base}/feed"), 2, 0, Some(1767348000)));
         assert_eq!(l.follow_podcast(format!("{base}/feed")).unwrap(), p);
-        assert_eq!(l.refresh_podcast(p.id).unwrap(), 0);
+        assert_eq!(l.refresh_podcast(p.id).unwrap().len(), 0);
 
         // The oldest drops out of the feed, one gets another name, and one is new.
         *feed.lock().unwrap() = rss(&(item(2).replace("Episode 2", "Second") + &item(3)));
-        assert_eq!(l.refresh_podcast(p.id).unwrap(), 1);
+        assert_eq!(l.refresh_podcast(p.id).unwrap().len(), 1);
         let all = l.episodes(p.id).unwrap();
         assert_eq!(all.iter().map(|e| (e.title.as_str(), e.fresh)).collect::<Vec<_>>(), [("Episode 3", true), ("Second", false), ("Episode 1", false)]);
         assert_eq!(l.podcasts().unwrap()[0].fresh, 1);
@@ -791,7 +810,32 @@ mod tests {
 
         l.unfollow_podcast(p.id).unwrap();
         assert!(l.podcasts().unwrap().is_empty() && l.episodes(p.id).unwrap().is_empty() && l.books().unwrap().is_empty());
-        assert_eq!(l.refresh_podcast(p.id).unwrap(), 0);
+        assert_eq!(l.refresh_podcast(p.id).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn libraries_from_before_downloads_open() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE podcasts (id INTEGER PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL, author TEXT, about TEXT NOT NULL, picture TEXT, etag TEXT, modified TEXT);
+            INSERT INTO podcasts (url, title, about) VALUES ('u', 'Old', '');").unwrap();
+        prepare(&c).unwrap();
+        prepare(&c).unwrap();
+        assert!(!c.query_row("SELECT auto_download FROM podcasts", [], |r| r.get::<_, bool>(0)).unwrap());
+    }
+
+    #[test]
+    fn tells_which_episodes_are_new() {
+        let feed = Arc::new(Mutex::new(rss(&item(1))));
+        let l = BookLibrary::open(":memory:".into()).unwrap();
+        let p = l.follow_podcast(format!("{}/feed", site(feed.clone()))).unwrap();
+        assert!(!p.auto_download);
+        l.set_podcast_auto_download(p.id, true).unwrap();
+        *feed.lock().unwrap() = rss(&(item(1) + &item(2) + &item(3)));
+        let new: Vec<_> = l.refresh_podcast(p.id).unwrap().into_iter().map(|e| (e.title, e.fresh)).collect();
+        assert_eq!(new, [("Episode 3".to_string(), true), ("Episode 2".to_string(), true)]);
+        // Reading the feed again keeps the choice.
+        assert!(l.podcast(p.id).unwrap().unwrap().auto_download);
+        assert_eq!(l.refresh_podcast(p.id).unwrap(), []);
     }
 
     #[test]

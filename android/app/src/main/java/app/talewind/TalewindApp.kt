@@ -108,6 +108,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         widgets.follow()
         watch.follow()
         logDownloads()
+        backgroundScope.launch { podcasts.schedule() }
     }
 
     /** Notes how downloads go, and why Android stopped them. */

@@ -257,6 +257,9 @@ private fun <T> List<T>.moved(id: (T) -> Long, from: Long, to: Long): List<T> {
 }
 
 /** It plays from the phone only after a download. */
-val Book.downloadable get() = server != null || cloud
+val Book.downloadable get() = server != null || cloud || isEpisode
+
+/** Of a podcast. These are never in the library itself. */
+val Book.isEpisode get() = uri.startsWith("episode:")
 
 val Book.isVolume get() = uri.startsWith("volume:")

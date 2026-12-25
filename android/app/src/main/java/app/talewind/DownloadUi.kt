@@ -44,6 +44,10 @@ private fun describe(state: DownloadState): String {
 @Composable
 fun downloadText(book: Book): String? = stateOf(book.id)?.let { describe(it) } ?: "in the cloud".takeIf { book.cloud }
 
+/** The same for an episode, which has no number until it's played or downloaded. */
+@Composable
+fun episodeDownloadText(bookId: Long?): String? = bookId?.let { stateOf(it) }?.let { describe(it) }
+
 /** On the player: keeps the book on the phone, or shows how far that is. */
 @Composable
 fun DownloadStatus(book: Book) {
@@ -63,7 +67,12 @@ fun DownloadStatus(book: Book) {
         AlertDialog(
             onDismissRequest = { ask = false },
             title = { Text(if (done) "Remove the download?" else "Stop the download?") },
-            text = { Text("The book stays in your library with your place, and ${if (book.cloud) "downloads again when you play it" else "streams from the server"}.") },
+            text = {
+                Text(
+                    if (book.isEpisode) "The episode stays in its podcast with your place, and streams when you play it."
+                    else "The book stays in your library with your place, and ${if (book.cloud) "downloads again when you play it" else "streams from the server"}."
+                )
+            },
             confirmButton = { TextButton(onClick = { ask = false; downloads.remove(book.id) }) { Text(if (done) "Remove" else "Stop") } },
             dismissButton = { TextButton(onClick = { ask = false }) { Text("Cancel") } },
         )
@@ -91,7 +100,7 @@ fun DownloadButton(title: String, bookId: Long?, onDownload: () -> Unit) {
     IconButton(onClick = onDownload, enabled = again, modifier = Modifier.semantics { contentDescription = label }) { DownloadIcon(state) }
 }
 
-/** Asks once for notifications, when the first download starts: that's where its progress shows with the app closed. */
+/** Asks once for notifications, when the first download starts or a podcast is followed: they show with the app closed. */
 @Composable
 fun AskForDownloadNotifications() {
     if (Build.VERSION.SDK_INT < 33) return
@@ -100,9 +109,11 @@ fun AskForDownloadNotifications() {
     val asked = remember { context.getSharedPreferences("downloads", android.content.Context.MODE_PRIVATE) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val underway = states.values.any { it == DownloadState.Waiting || it == DownloadState.Retrying || it is DownloadState.Running }
-    LaunchedEffect(underway) {
+    val changes by context.talewind.libraryChanges.collectAsState()
+    val follows = remember(changes) { context.talewind.library.podcasts().isNotEmpty() }
+    LaunchedEffect(underway || follows) {
         val allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        if (underway && !allowed && !asked.getBoolean("asked", false)) {
+        if ((underway || follows) && !allowed && !asked.getBoolean("asked", false)) {
             asked.edit().putBoolean("asked", true).apply()
             launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }

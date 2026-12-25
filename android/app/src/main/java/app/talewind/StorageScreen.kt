@@ -37,7 +37,7 @@ private fun read(app: TalewindApp): Storage {
     val states = app.downloads.states.value
     val database = app.getDatabasePath("library.db")
     return Storage(
-        downloads = books.filter { it.id in states }.map { BookSize(it, sizeOf(app.downloads.dir(it.id))) }.sortedByDescending { it.bytes },
+        downloads = states.keys.mapNotNull(app.library::book).map { BookSize(it, sizeOf(app.downloads.dir(it.id))) }.sortedByDescending { it.bytes },
         copies = books.filter(app.opened::isCopy).map { b -> BookSize(b, app.opened.sizeOf(b)) }.sortedByDescending { it.bytes },
         library = app.pdfs.bytes + app.ebooks.bytes + sizeOf(File(app.filesDir, "covers")) + database.parentFile?.listFiles().orEmpty().filter { it.name.startsWith(database.name) }.sumOf { it.length() },
         pictures = sizeOf(pictures(app)) + (SingletonImageLoader.get(app).diskCache?.size ?: 0),
@@ -81,9 +81,9 @@ fun StorageScreen(onBack: () -> Unit) {
                 }
             }
             item { Heading("Downloads") }
-            if (s.downloads.isEmpty()) item { Note("No downloaded books.") }
+            if (s.downloads.isEmpty()) item { Note("Nothing downloaded.") }
             if (s.finished.isNotEmpty()) item {
-                TextButton(onClick = { asked = Removal.Finished }, Modifier.padding(horizontal = 4.dp)) { Text("Remove finished books (${size(s.finished.sumOf { it.bytes })})") }
+                TextButton(onClick = { asked = Removal.Finished }, Modifier.padding(horizontal = 4.dp)) { Text("Remove finished ones (${size(s.finished.sumOf { it.bytes })})") }
             }
             items(s.downloads, key = { "download ${it.book.id}" }) { d ->
                 ListItem(

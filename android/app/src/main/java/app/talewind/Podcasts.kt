@@ -1,12 +1,18 @@
 package app.talewind
 
 import android.text.format.DateUtils
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -25,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -40,27 +47,65 @@ import uniffi.talewind_core.Podcast
 import uniffi.talewind_core.PodcastException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /** Podcasts live apart from the books. An episode that's played gets a hidden place among them, so it plays like a book. */
 class PodcastFeeds(private val app: TalewindApp) {
     val checking = MutableStateFlow(false)
+
+    /** The one whose notification was tapped. */
+    val toOpen = MutableStateFlow<Long?>(null)
     private val oneCheck = Mutex()
 
     /** Throws [PodcastException]. */
-    suspend fun follow(address: String): Podcast = withContext(Dispatchers.IO) { app.library.followPodcast(address) }.also { app.libraryChanged() }
+    suspend fun follow(address: String): Podcast = withContext(Dispatchers.IO) { app.library.followPodcast(address) }.also {
+        app.libraryChanged()
+        schedule()
+    }
+
+    /** Looks for new episodes a few times a day, for as long as there is something to look at. */
+    fun schedule() {
+        val work = WorkManager.getInstance(app)
+        if (app.library.podcasts().isEmpty()) {
+            work.cancelUniqueWork(PodcastWorker.WORK)
+            return
+        }
+        val request = PeriodicWorkRequestBuilder<PodcastWorker>(6, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInitialDelay(6, TimeUnit.HOURS)
+            .build()
+        work.enqueueUniquePeriodicWork(PodcastWorker.WORK, ExistingPeriodicWorkPolicy.KEEP, request)
+    }
+
+    fun seen(id: Long) {
+        app.library.podcastSeen(id)
+        PodcastWorker.takeBack(app, id)
+        app.libraryChanged()
+    }
+
+    fun download(episode: Episode) {
+        val book = app.library.bookOfEpisode(episode.id) ?: return
+        app.downloads.request(book.id)
+        app.libraryChanged()
+    }
 
     fun unfollow(podcast: Podcast) {
         val played = app.library.unfollowPodcast(podcast.id)
         for (id in played) {
             app.unloadBook?.invoke(id)
             Covers.delete(app, id)
+            app.downloads.forget(id)
         }
+        PodcastWorker.takeBack(app, podcast.id)
+        schedule()
         app.libraryChanged()
     }
 
-    /** Looks for new episodes in all of them. One that can't be reached keeps what it has. */
-    suspend fun check() = withContext(Dispatchers.IO) {
-        if (!oneCheck.tryLock()) return@withContext
+    /** Looks for new episodes in all of them, and returns those. A podcast that can't be reached keeps what it has. */
+    suspend fun check(): Map<Podcast, List<Episode>> = withContext(Dispatchers.IO) {
+        val found = ConcurrentHashMap<Podcast, List<Episode>>()
+        if (!oneCheck.tryLock()) return@withContext found
         checking.value = true
         try {
             val few = Semaphore(4)
@@ -68,7 +113,9 @@ class PodcastFeeds(private val app: TalewindApp) {
                 for (p in app.library.podcasts()) launch {
                     few.withPermit {
                         try {
-                            app.library.refreshPodcast(p.id)
+                            val new = app.library.refreshPodcast(p.id)
+                            if (new.isNotEmpty()) found[p] = new
+                            if (p.autoDownload) keepUp(p, new)
                         } catch (e: PodcastException) {
                             AppLog.w("Couldn't check podcast ${p.id}", e)
                         }
@@ -79,6 +126,20 @@ class PodcastFeeds(private val app: TalewindApp) {
             checking.value = false
             oneCheck.unlock()
             app.libraryChanged()
+        }
+        found
+    }
+
+    /** Downloads what's new, and makes room again once it's finished. */
+    private fun keepUp(podcast: Podcast, new: List<Episode>) {
+        // A feed that was moved can call all its episodes new.
+        new.take(MOST_AT_ONCE).forEach(::download)
+        val finished = app.library.episodes(podcast.id).filter { it.finished }.mapNotNull { it.bookId }.filter { app.downloads.states.value[it] == DownloadState.Done }
+        if (finished.isEmpty()) return
+        app.backgroundScope.launch(Dispatchers.Main) {
+            // Not the one in the player: the person may want to go back a little.
+            val inPlayer = app.playing?.invoke()?.bookId
+            finished.filter { it != inPlayer }.forEach(app.downloads::remove)
         }
     }
 
@@ -109,7 +170,10 @@ class PodcastFeeds(private val app: TalewindApp) {
         }
     }
 
-    private companion object { const val MOST_BYTES = 20 shl 20 }
+    private companion object {
+        const val MOST_BYTES = 20 shl 20
+        const val MOST_AT_ONCE = 3
+    }
 }
 
 @Composable
@@ -119,6 +183,11 @@ fun PodcastsScreen(vm: PlayerViewModel, snackbar: SnackbarHostState, onBack: () 
     val changes by app.libraryChanges.collectAsState()
     val podcasts by produceState<List<Podcast>?>(null, changes) { value = withContext(Dispatchers.IO) { app.library.podcasts() } }
     LaunchedEffect(Unit) { app.podcasts.check() }
+    val toOpen by app.podcasts.toOpen.collectAsState()
+    LaunchedEffect(toOpen) {
+        openId = toOpen ?: return@LaunchedEffect
+        app.podcasts.toOpen.value = null
+    }
     val open = podcasts?.find { it.id == openId }
     if (open != null) PodcastScreen(open, vm, snackbar) { openId = null }
     else PodcastList(podcasts, vm, snackbar, onBack) { openId = it }
@@ -217,7 +286,7 @@ private fun PodcastScreen(podcast: Podcast, vm: PlayerViewModel, snackbar: Snack
         value = withContext(Dispatchers.IO) { app.library.episodes(podcast.id) }
     }
     // They keep their mark until this screen closes.
-    DisposableEffect(podcast.id) { onDispose { app.library.podcastSeen(podcast.id); app.libraryChanged() } }
+    DisposableEffect(podcast.id) { onDispose { app.podcasts.seen(podcast.id) } }
     var menu by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -250,6 +319,12 @@ private fun PodcastScreen(podcast: Podcast, vm: PlayerViewModel, snackbar: Snack
                         )
                     }
                 }
+                ListItem(
+                    modifier = Modifier.toggleable(podcast.autoDownload, role = Role.Switch) { app.library.setPodcastAutoDownload(podcast.id, it); app.libraryChanged() },
+                    headlineContent = { Text("Download new episodes") },
+                    supportingContent = { Text("Each one leaves your phone once you've finished it.") },
+                    trailingContent = { Switch(podcast.autoDownload, onCheckedChange = null) },
+                )
                 HorizontalDivider()
             }
             if (episodes?.isEmpty() == true) item { Text("This podcast has no episodes to play yet.", Modifier.padding(16.dp)) }
@@ -262,14 +337,18 @@ private fun PodcastScreen(podcast: Podcast, vm: PlayerViewModel, snackbar: Snack
                     headlineContent = { Text(e.title, maxLines = if (expanded == e.id) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
                         Column {
-                            val left = howLong(e)
-                            if (left.isNotEmpty()) Text(left)
-                            if (expanded == e.id && e.about.isNotEmpty()) Text(e.about, Modifier.padding(top = 8.dp))
+                            val line = listOfNotNull(howLong(e).ifEmpty { null }, episodeDownloadText(e.bookId)).joinToString(" · ")
+                            if (line.isNotEmpty()) Text(line)
+                            if (expanded == e.id) {
+                                if (e.about.isNotEmpty()) Text(e.about, Modifier.padding(top = 8.dp))
+                                if (episodeDownloadText(e.bookId) != null) remember(e.bookId) { e.bookId?.let(app.library::book) }?.let { DownloadStatus(it) }
+                            }
                         }
                     },
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (e.finished) Icon(Icons.Default.Check, "Finished", Modifier.size(20.dp))
+                            DownloadButton(e.title, e.bookId) { app.podcasts.download(e) }
                             IconButton(onClick = { if (goes) vm.pause() else app.library.bookOfEpisode(e.id)?.let(vm::play) }) {
                                 if (goes) Icon(Icons.Default.Pause, "Pause ${e.title}") else Icon(Icons.Default.PlayArrow, "Play ${e.title}")
                             }
