@@ -108,7 +108,7 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         edges = EdgeSkipper(player, library)
-        sleep = SleepKeeper(this, player, scope, realSpeed = { speechSpeed.realSpeed ?: player.playbackParameters.speed }) { listening ->
+        sleep = SleepKeeper(this, player, scope, realSpeed = { speechSpeed.realSpeed ?: player.playbackParameters.speed }, leftOutBefore = edges::leftOutBefore) { listening ->
             awaitingShake = listening
             session?.let { onUpdateNotification(it, player.playWhenReady) }
         }

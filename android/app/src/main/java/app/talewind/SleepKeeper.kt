@@ -45,6 +45,8 @@ class SleepKeeper(
     private val player: Player,
     private val scope: CoroutineScope,
     private val realSpeed: () -> Float,
+    /** Seconds until a place in the book that will be skipped. */
+    private val leftOutBefore: (Double) -> Double,
     private val listening: (Boolean) -> Unit,
 ) {
     private val settings = context.talewind.settings
@@ -227,7 +229,7 @@ class SleepKeeper(
                     }
                     // The last chapter ends with the book, which stops by itself.
                     val end = at ?: player.bookDurationSecs.takeIf { it > 0 }
-                    left = end?.let { (it - player.bookPositionSecs) / realSpeed() }
+                    left = end?.let { (it - player.bookPositionSecs - leftOutBefore(it)) / realSpeed() }
                 }
             }
             val secs = left

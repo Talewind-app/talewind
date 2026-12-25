@@ -60,6 +60,13 @@ class EdgeSkipper(private val player: ExoPlayer, private val library: BookLibrar
         return if (at >= from) from else 0.0
     }
 
+    /** How many of the seconds until `at`, in whole-book time, are the skipped end of the current file. */
+    fun leftOutBefore(at: Double): Double {
+        val span = span() ?: return 0.0
+        val start = player.currentMediaItem?.startSecs ?: 0.0
+        return (minOf(at, start + player.duration / 1000.0) - maxOf(player.bookPositionSecs, start + span.toSecs)).coerceAtLeast(0.0)
+    }
+
     override fun onEvents(p: Player, events: Player.Events) {
         if (player.currentMediaItem?.bookId != bookId) {
             bookId = player.currentMediaItem?.bookId
