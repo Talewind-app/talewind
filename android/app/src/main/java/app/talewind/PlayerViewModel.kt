@@ -326,6 +326,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         move { secs }
     }
 
+    /** Plays a book, or moves it to `secs` if that's given. One that isn't in the player yet then plays from there. */
+    fun listenFrom(bookId: Long, secs: Double?) {
+        val current = _ui.value.book?.takeIf { it.id == bookId }
+        when {
+            current != null && secs != null -> jumpTo(secs)
+            current != null -> play(current)
+            else -> {
+                if (secs != null) lib.book(bookId)?.let { lib.savePosition(bookId, secs, it.durationSecs, System.currentTimeMillis() / 1000) }
+                lib.book(bookId)?.let(::play)
+            }
+        }
+    }
+
     fun nextChapter() {
         nextChapterFrom(_ui.value.chapters, _ui.value.positionSecs)?.let(::jumpTo)
     }
