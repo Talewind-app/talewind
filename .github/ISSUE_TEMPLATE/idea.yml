@@ -1,0 +1,34 @@
+name: Idea or feature
+description: Suggest something new
+labels: [enhancement, idea]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What should Talewind do?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: When would you use it, and what do you do today instead?
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: How can someone tell that it's finished?
+      placeholder: "- [ ] ..."
+  - type: textarea
+    id: start
+    attributes:
+      label: Where to start
+      description: Files or parts of the code, if you know them.
+  - type: checkboxes
+    id: build
+    attributes:
+      label: Would you like to build it?
+      options:
+        - label: Yes, once it's decided

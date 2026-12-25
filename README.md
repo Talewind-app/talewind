@@ -28,6 +28,8 @@ Talewind shows up in Android Auto by itself once it's installed from Google Play
 5. iPhone app on the same core.
 
 ## Building
+To help with Talewind, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 Requirements: Rust, `cargo install cargo-ndk`, `rustup target add aarch64-linux-android x86_64-linux-android`, Android Studio (SDK 35 + NDK).
 
 - Core tests: `cargo test`

@@ -1,7 +1,9 @@
 name: Android build
 
+# Runs only for a release (a version tag such as v0.2.0) or when started by hand.
 on:
   push:
+    tags: ['v*']
   workflow_dispatch:
 
 jobs:

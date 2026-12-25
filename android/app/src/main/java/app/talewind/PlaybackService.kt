@@ -82,6 +82,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var settings: Settings
     private var chapters: List<Chapter> = emptyList()
     private lateinit var sleep: SleepKeeper
+    private lateinit var edges: EdgeSkipper
 
     /** The sleep timer just stopped the book, and a shake may start it again: Android mustn't put the service aside. */
     private var awaitingShake = false
@@ -106,7 +107,8 @@ class PlaybackService : MediaLibraryService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-        sleep = SleepKeeper(this, player, scope, realSpeed = { speechSpeed.realSpeed ?: player.playbackParameters.speed }) { listening ->
+        edges = EdgeSkipper(player, library)
+        sleep = SleepKeeper(this, player, scope, realSpeed = { speechSpeed.realSpeed ?: player.playbackParameters.speed }, leftOutBefore = edges::leftOutBefore) { listening ->
             awaitingShake = listening
             session?.let { onUpdateNotification(it, player.playWhenReady) }
         }
@@ -114,6 +116,7 @@ class PlaybackService : MediaLibraryService() {
         player.addListener(HistoryKeeper())
         player.addListener(Playlist())
         player.addListener(PlayerLog(player))
+        player.addListener(edges)
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 paceDownloads()
@@ -154,7 +157,7 @@ class PlaybackService : MediaLibraryService() {
                 delay(500)
             }
         }
-        scope.launch { talewind.libraryChanges.collect { readChapters() } }
+        scope.launch { talewind.libraryChanges.collect { readChapters(); edges.libraryChanged() } }
         scope.launch {
             var n = 0
             var chapter: UInt? = null
@@ -500,7 +503,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-            if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) sleep.moved()
+            if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION && !edges.ledTo(new)) sleep.moved()
         }
 
         override fun onPlaybackStateChanged(state: Int) {
@@ -579,7 +582,7 @@ class PlaybackService : MediaLibraryService() {
         val at = player.bookPositionSecs
         val chapterStart = chapterAt(chapters, at)?.let { chapters[it.toInt()].start } ?: 0.0
         val rewind = smartRewind(at, chapterStart, pausedMs / 1000.0, settings.now.smartRewindSecs.toDouble())
-        if (rewind > 0) player.seekToBookPosition(at - rewind)
+        if (rewind > 0) player.seekToBookPosition((at - rewind).coerceAtLeast(edges.earliest(at)))
     }
 
     private inner class PlaceKeeper : Player.Listener {
