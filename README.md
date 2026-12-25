@@ -7,7 +7,7 @@ Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer
 ## Layout
 - `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clear speech above 2×, shorter pauses, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
 - `android/`: Kotlin + Jetpack Compose app, Media3 ExoPlayer for playback.
-- `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, shorter silences, colors, app icons) in Talewind.
+- `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, shorter silences, sharing clips, colors, app icons) in Talewind.
 - `android/wear/`: Talewind for Wear OS watches, which controls the player on the phone.  `android/shared/` holds what the two say to each other.
 
 ## Cloud storage
