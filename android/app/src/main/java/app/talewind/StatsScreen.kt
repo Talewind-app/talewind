@@ -94,7 +94,7 @@ private fun load(library: BookLibrary, span: Span): Stats {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StatsScreen(onBack: () -> Unit) {
     val app = LocalContext.current.talewind
@@ -116,7 +116,7 @@ fun StatsScreen(onBack: () -> Unit) {
                 return@LazyColumn
             }
             item {
-                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Span.entries.forEach { FilterChip(selected = it == span, onClick = { span = it }, label = { Text(it.label) }) }
                 }
             }
