@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -20,12 +22,15 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.TextDecrease
 import androidx.compose.material.icons.filled.TextIncrease
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -33,18 +38,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.talewind_core.Book
@@ -53,6 +62,8 @@ import uniffi.talewind_core.Ebook
 import uniffi.talewind_core.EbookBlock
 import uniffi.talewind_core.EbookException
 import uniffi.talewind_core.EbookRun
+import uniffi.talewind_core.EbookSpot
+import uniffi.talewind_core.EbookTimes
 import uniffi.talewind_core.NamedFile
 import java.io.File
 import java.io.FileNotFoundException
@@ -106,6 +117,12 @@ class Ebooks(private val app: TalewindApp) {
         return Ebook.open(copy.path)
     }
 
+    /** When its sentences are spoken in the book's audio, or null if it doesn't say or it's about other audio. */
+    suspend fun times(ebook: Ebook, bookId: Long): EbookTimes? = withContext(Dispatchers.IO) {
+        val book = app.library.book(bookId) ?: return@withContext null
+        ebook.times(app.library.files(bookId), app.library.chapters(bookId), book.durationSecs)
+    }
+
     private fun copyOf(bookId: Long) = File(root, "$bookId")
 
     /** Copies for books that are gone. */
@@ -125,6 +142,10 @@ private fun problem(e: Exception): String = when (e) {
     is SecurityException -> "Android no longer lets Talewind read this ebook. Add it again."
     else -> "Couldn't get this ebook. Check your connection and try again."
 }
+
+private fun whyNot(ebook: Ebook) =
+    if (ebook.hasTimes()) "This ebook has times for its sentences, but they're for another recording than this audiobook."
+    else "This ebook doesn't say when its sentences are spoken, so Talewind can't follow along. That needs an EPUB with synchronized narration (media overlays)."
 
 private val TEXT_SIZES = 12..36
 
@@ -146,16 +167,22 @@ fun EbookScreen(bookId: Long, vm: PlayerViewModel) {
     val ui by vm.ui.collectAsState()
     val prefs by app.settings.prefs.collectAsState()
 
+    var times by remember { mutableStateOf<EbookTimes?>(null) }
+    var following by rememberSaveable { mutableStateOf(true) }
+    var explaining by remember { mutableStateOf(false) }
     LaunchedEffect(bookId) {
         try {
-            ebook = app.ebooks.read(saved)
+            val read = app.ebooks.read(saved)
+            times = app.ebooks.times(read, bookId)
+            ebook = read
         } catch (e: Exception) {
             error = problem(e)
         }
     }
     DisposableEffect(ebook) {
         val shown = ebook
-        onDispose { shown?.close() }
+        val shownTimes = times
+        onDispose { shown?.close(); shownTimes?.close() }
     }
     LaunchedEffect(ebook, part) {
         val open = ebook ?: return@LaunchedEffect
@@ -171,6 +198,30 @@ fun EbookScreen(bookId: Long, vm: PlayerViewModel) {
         if (newPart == part) scope.launch { list.scrollToItem(block.toInt()) } else part = newPart
     }
 
+    // What's being read aloud, if this book is in the player.
+    val spot by remember { derivedStateOf { if (ebook != null && ui.book?.id == bookId) times?.at(ui.positionSecs) else null } }
+    LaunchedEffect(spot, following) { spot?.let { if (following && it.part != part) open(it.part, 0u) } }
+    val dragged by list.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragged) { if (dragged) following = false }
+    // Where the sentence is in its block, once that's on screen.
+    var lines by remember(list) { mutableStateOf<Pair<EbookSpot, ClosedFloatingPointRange<Float>>?>(null) }
+    LaunchedEffect(spot, blocks, following, prefs.ebookTextSize) {
+        val now = spot?.takeIf { following && it.part == part } ?: return@LaunchedEffect
+        val index = blocks?.indexOfFirst { b -> b is EbookBlock.Text && b.runs.any { it.spoken == now.sentence } }?.takeIf { it >= 0 } ?: return@LaunchedEffect
+        if (list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem(index)
+        val place = snapshotFlow { lines }.first { it?.first == now }!!.second
+        val top = (list.layoutInfo.visibleItemsInfo.find { it.index == index } ?: return@LaunchedEffect).offset + place.start
+        val height = list.layoutInfo.viewportSize.height
+        // Not at every sentence: a page that keeps moving is hard to read.
+        if (top < 0 || top + place.endInclusive - place.start > height * 0.8f) list.animateScrollBy(top - height * 0.2f)
+    }
+    val listenFrom = times?.let { t ->
+        { sentence: String ->
+            t.startOf(part, sentence)?.let { following = true; vm.listenFrom(bookId, it) }
+            Unit
+        }
+    }
+
     val contents = remember(ebook) { ebook?.contents().orEmpty() }
     val count = ebook?.partCount() ?: 0u
     Scaffold(topBar = {
@@ -183,7 +234,16 @@ fun EbookScreen(bookId: Long, vm: PlayerViewModel) {
             },
             navigationIcon = { IconButton(onClick = close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             actions = {
-                if (ui.book?.id == bookId) IconButton(onClick = vm::togglePlay) { if (ui.isPlaying) Icon(Icons.Default.Pause, "Pause") else Icon(Icons.Default.PlayArrow, "Play") }
+                val playing = ui.book?.id == bookId && ui.isPlaying
+                IconButton(onClick = { if (playing) vm.pause() else vm.listenFrom(bookId, null) }) { if (playing) Icon(Icons.Default.Pause, "Pause") else Icon(Icons.Default.PlayArrow, "Play") }
+                if (ebook != null) IconButton(onClick = { if (times == null) explaining = true else following = !following }) {
+                    val on = times != null && following
+                    Icon(
+                        Icons.Default.RecordVoiceOver,
+                        if (times == null) "Why the text doesn't follow the audio" else if (on) "Stop following the audio" else "Follow the audio",
+                        tint = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = if (times == null) 0.4f else 1f),
+                    )
+                }
                 IconButton(onClick = { app.settings.update { it.copy(ebookTextSize = (it.ebookTextSize - 2).coerceIn(TEXT_SIZES)) } }, enabled = prefs.ebookTextSize > TEXT_SIZES.first) { Icon(Icons.Default.TextDecrease, "Smaller text") }
                 IconButton(onClick = { app.settings.update { it.copy(ebookTextSize = (it.ebookTextSize + 2).coerceIn(TEXT_SIZES)) } }, enabled = prefs.ebookTextSize < TEXT_SIZES.last) { Icon(Icons.Default.TextIncrease, "Larger text") }
                 if (contents.isNotEmpty()) IconButton(onClick = { choosing = true }) { Icon(Icons.AutoMirrored.Filled.List, "Contents") }
@@ -198,16 +258,27 @@ fun EbookScreen(bookId: Long, vm: PlayerViewModel) {
                 open == null || shown == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 // Lines get hard to read when they're as wide as a tablet.
                 else -> LazyColumn(Modifier.widthIn(max = 640.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp)) {
-                    itemsIndexed(shown) { _, block -> Block(open, block, prefs.ebookTextSize) }
+                    itemsIndexed(shown) { _, block ->
+                        val now = spot?.takeIf { s -> s.part == part && block is EbookBlock.Text && block.runs.any { it.spoken == s.sentence } }
+                        Block(open, block, prefs.ebookTextSize, now?.sentence, listenFrom) { if (now != null) lines = now to it }
+                    }
                     item {
                         Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { open(part - 1u, 0u) }, enabled = part > 0u) { Text("Previous") }
-                            TextButton(onClick = { open(part + 1u, 0u) }, enabled = part + 1u < count) { Text("Next") }
+                            TextButton(onClick = { following = false; open(part - 1u, 0u) }, enabled = part > 0u) { Text("Previous") }
+                            TextButton(onClick = { following = false; open(part + 1u, 0u) }, enabled = part + 1u < count) { Text("Next") }
                         }
                     }
                 }
             }
         }
+    }
+    if (explaining) ebook?.let { e ->
+        AlertDialog(
+            onDismissRequest = { explaining = false },
+            title = { Text("The text can't follow the audio") },
+            text = { Text(whyNot(e)) },
+            confirmButton = { TextButton(onClick = { explaining = false }) { Text("OK") } },
+        )
     }
     if (choosing) ModalBottomSheet(onDismissRequest = { choosing = false }) {
         val now = contents.indexOfLast { it.part <= part }
@@ -217,6 +288,7 @@ fun EbookScreen(bookId: Long, vm: PlayerViewModel) {
                     entry.title,
                     Modifier.fillMaxWidth().clickable {
                         choosing = false
+                        following = false
                         scope.launch {
                             val at = entry.anchor?.let { a -> withContext(Dispatchers.IO) { ebook?.placeOf(entry.part, a) } } ?: 0u
                             open(entry.part, at)
@@ -229,17 +301,41 @@ fun EbookScreen(bookId: Long, vm: PlayerViewModel) {
     }
 }
 
-private fun styled(runs: List<EbookRun>): AnnotatedString = buildAnnotatedString {
-    for (r in runs) withStyle(SpanStyle(fontWeight = if (r.bold) FontWeight.Bold else null, fontStyle = if (r.italic) FontStyle.Italic else null)) { append(r.text) }
+private fun styled(runs: List<EbookRun>, reading: String?, mark: Color, onListen: ((String) -> Unit)?): AnnotatedString = buildAnnotatedString {
+    fun add(r: EbookRun) = withStyle(SpanStyle(fontWeight = if (r.bold) FontWeight.Bold else null, fontStyle = if (r.italic) FontStyle.Italic else null)) { append(r.text) }
+    var i = 0
+    while (i < runs.size) {
+        val sentence = runs[i].spoken
+        if (sentence == null || onListen == null) { add(runs[i++]); continue }
+        // The whole sentence is one link, also when part of it is in italics.
+        val end = (i until runs.size).firstOrNull { runs[it].spoken != sentence } ?: runs.size
+        withLink(LinkAnnotation.Clickable(sentence) { onListen(sentence) }) {
+            withStyle(SpanStyle(background = if (sentence == reading) mark else Color.Unspecified)) { runs.subList(i, end).forEach(::add) }
+        }
+        i = end
+    }
+}
+
+/** From the top of the line where the sentence starts to the bottom of the one where it ends. */
+private fun linesOf(sentence: String, runs: List<EbookRun>, layout: TextLayoutResult): ClosedFloatingPointRange<Float> {
+    val first = runs.indexOfFirst { it.spoken == sentence }
+    val last = runs.indexOfLast { it.spoken == sentence }
+    val start = runs.take(first).sumOf { it.text.length }
+    val end = runs.take(last + 1).sumOf { it.text.length } - 1
+    return layout.getLineTop(layout.getLineForOffset(start))..layout.getLineBottom(layout.getLineForOffset(end.coerceAtLeast(start)))
 }
 
 @Composable
-private fun Block(ebook: Ebook, block: EbookBlock, size: Int) = when (block) {
+private fun Block(ebook: Ebook, block: EbookBlock, size: Int, reading: String?, onListen: ((String) -> Unit)?, onPlaced: (ClosedFloatingPointRange<Float>) -> Unit) = when (block) {
     is EbookBlock.Text -> {
         val heading = block.heading.toInt()
+        val mark = MaterialTheme.colorScheme.primaryContainer
+        val listen by rememberUpdatedState(onListen)
+        var layout by remember(block) { mutableStateOf<TextLayoutResult?>(null) }
+        LaunchedEffect(reading, layout) { layout?.let { if (reading != null) onPlaced(linesOf(reading, block.runs, it)) } }
         val scale = when (heading) { 0 -> 1f; 1 -> 1.6f; 2 -> 1.4f; 3 -> 1.2f; else -> 1.1f }
         Text(
-            remember(block) { styled(block.runs) },
+            remember(block, reading, mark, onListen == null) { styled(block.runs, reading, mark, if (onListen == null) null else { s -> listen?.invoke(s) }) },
             Modifier.fillMaxWidth()
                 .padding(start = if (block.quote) 24.dp else 0.dp, top = if (heading > 0) 16.dp else 0.dp, bottom = 12.dp)
                 .then(if (heading > 0) Modifier.semantics { heading() } else Modifier),
@@ -250,6 +346,7 @@ private fun Block(ebook: Ebook, block: EbookBlock, size: Int) = when (block) {
                 lineHeight = (size * scale * 1.5f).sp,
                 fontWeight = if (heading > 0) FontWeight.Bold else null,
             ),
+            onTextLayout = { layout = it },
         )
     }
     is EbookBlock.Picture -> {

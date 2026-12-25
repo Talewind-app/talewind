@@ -1,17 +1,19 @@
 //! The ebook that goes with an audiobook.  Reads EPUB files into plain blocks of text and pictures, so each
 //! app can show them in its own way.
 
+use crate::chapters::AudioFile;
 use crate::cue::decode;
 use crate::library::{BookLibrary, LibraryError};
-use crate::pdfs::NamedFile;
+use crate::pdfs::{bare, NamedFile};
+use crate::Chapter;
 use quick_xml::escape::resolve_html5_entity;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use zip::ZipArchive;
 
 /// More than any real chapter or picture.  A damaged or hostile file could unpack to far more.
@@ -59,6 +61,8 @@ pub struct EbookRun {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    /// The sentence this is part of, for `EbookTimes`.  Only where the ebook has times for the audio.
+    pub spoken: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -76,6 +80,8 @@ pub struct Ebook {
     title: Option<String>,
     /// The files to read, in order.
     parts: Vec<String>,
+    /// For each part, the file with its times (a media overlay).
+    overlays: Vec<Option<String>>,
     contents: Vec<EbookEntry>,
 }
 
@@ -117,6 +123,24 @@ impl Ebook {
         self.page(part).ok().and_then(|p| p.anchors.get(&anchor).copied()).unwrap_or(0)
     }
 
+    /// Whether the ebook says when its sentences are spoken.
+    pub fn has_times(&self) -> bool {
+        self.overlays.iter().any(Option::is_some)
+    }
+
+    /// When the sentences are spoken in this audiobook.  `None` if the ebook has no times, or if they are for
+    /// other audio than this.
+    pub fn times(&self, files: Vec<AudioFile>, chapters: Vec<Chapter>, duration_secs: f64) -> Option<Arc<EbookTimes>> {
+        let parts = self.part_numbers();
+        let mut clips = Vec::new();
+        for overlay in self.overlays.iter().flatten().collect::<Vec<_>>() {
+            if let Ok(bytes) = read(&mut self.zip.lock().unwrap(), overlay) {
+                clips.extend(clips_in(&decode(&bytes), overlay, &parts));
+            }
+        }
+        EbookTimes::new(clips, &files, &chapters, duration_secs).map(Arc::new)
+    }
+
     pub fn picture(&self, path: String) -> Result<Vec<u8>, EbookError> {
         read(&mut self.zip.lock().unwrap(), &path)
     }
@@ -146,6 +170,7 @@ impl Ebook {
         struct Item {
             path: String,
             nav: bool,
+            overlay: Option<String>,
         }
         let mut items: HashMap<String, Item> = HashMap::new();
         let (mut spine, mut ncx) = (Vec::new(), None);
@@ -153,29 +178,203 @@ impl Ebook {
             "item" => {
                 if let (Some(id), Some(href)) = (attr(e, "id"), attr(e, "href")) {
                     let nav = attr(e, "properties").is_some_and(|p| p.split_whitespace().any(|w| w == "nav"));
-                    items.insert(id, Item { path: resolve(&package, &href).0, nav });
+                    items.insert(id, Item { path: resolve(&package, &href).0, nav, overlay: attr(e, "media-overlay") });
                 }
             }
             "spine" => ncx = attr(e, "toc"),
             "itemref" => spine.extend(attr(e, "idref")),
             _ => {}
         });
-        let parts: Vec<String> = spine.iter().filter_map(|id| items.get(id)).map(|i| i.path.clone()).collect();
+        let pages: Vec<&Item> = spine.iter().filter_map(|id| items.get(id)).collect();
+        let parts: Vec<String> = pages.iter().map(|i| i.path.clone()).collect();
+        let overlays = pages.iter().map(|i| Some(items.get(i.overlay.as_ref()?)?.path.clone())).collect();
         if parts.is_empty() {
             return Err(unreadable("no pages"));
         }
-        let index: HashMap<&str, u32> = parts.iter().enumerate().rev().map(|(i, p)| (p.as_str(), i as u32)).collect();
+        let index = numbers(&parts);
         let list = items.values().find(|i| i.nav).or_else(|| items.get(ncx.as_ref()?)).map(|i| i.path.clone());
         let contents = list.and_then(|path| Some(table(&decode(&read(&mut zip, &path).ok()?), &path, &index))).unwrap_or_default();
         let title = first_text(&opf, "title");
-        Ok(Self { zip: Mutex::new(zip), title, parts, contents })
+        Ok(Self { zip: Mutex::new(zip), title, parts, overlays, contents })
+    }
+
+    fn part_numbers(&self) -> HashMap<&str, u32> {
+        numbers(&self.parts)
     }
 
     fn page(&self, index: u32) -> Result<Page, EbookError> {
         let path = self.parts.get(index as usize).ok_or_else(|| unreadable("no such part"))?;
         let bytes = read(&mut self.zip.lock().unwrap(), path)?;
-        Ok(page(&decode(&bytes), path))
+        let mut spoken = HashSet::new();
+        if let Some(overlay) = &self.overlays[index as usize] {
+            // Without its times, the text can still be read.
+            if let Ok(times) = read(&mut self.zip.lock().unwrap(), overlay) {
+                spoken.extend(clips_in(&decode(&times), overlay, &self.part_numbers()).into_iter().filter(|c| c.part == index).map(|c| c.anchor));
+            }
+        }
+        Ok(page(&decode(&bytes), path, &spoken))
     }
+}
+
+fn numbers(parts: &[String]) -> HashMap<&str, u32> {
+    parts.iter().enumerate().rev().map(|(i, p)| (p.as_str(), i as u32)).collect()
+}
+
+/// A sentence and its sound, as the ebook tells it.
+#[derive(Debug, Clone, PartialEq)]
+struct Clip {
+    part: u32,
+    anchor: String,
+    audio: String,
+    start: f64,
+    end: Option<f64>,
+}
+
+fn clips_in(smil: &str, path: &str, parts: &HashMap<&str, u32>) -> Vec<Clip> {
+    let mut clips = Vec::new();
+    let (mut text, mut sound) = (None, None);
+    elements(smil, |name, e| {
+        match name {
+            "par" => (text, sound) = (None, None),
+            "text" => text = attr(e, "src").map(|s| resolve(path, &s)),
+            "audio" => {
+                let time = |a| attr(e, a).and_then(|t| clock(&t));
+                sound = attr(e, "src").map(|s| (resolve(path, &s).0, time("clipBegin").unwrap_or(0.0), time("clipEnd")));
+            }
+            _ => return,
+        }
+        if text.is_some() && sound.is_some() {
+            if let (Some((file, Some(anchor))), Some((audio, start, end))) = (text.take(), sound.take()) {
+                if let Some(&part) = parts.get(file.as_str()) {
+                    clips.push(Clip { part, anchor, audio, start, end });
+                }
+            }
+        }
+    });
+    clips
+}
+
+/// Seconds in a time such as "0:01:30.5", "90.5s", "1.5min" or "500ms".
+fn clock(t: &str) -> Option<f64> {
+    let t = t.trim().trim_start_matches("npt=");
+    let number = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0);
+    if t.contains(':') {
+        return t.split(':').try_fold(0.0, |sum, p| Some(sum * 60.0 + number(p)?));
+    }
+    for (unit, secs) in [("ms", 0.001), ("min", 60.0), ("h", 3600.0), ("s", 1.0)] {
+        if let Some(n) = t.strip_suffix(unit) {
+            return Some(number(n)? * secs);
+        }
+    }
+    number(t)
+}
+
+/// A sentence that's spoken at some time of the audiobook.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EbookSpot {
+    pub part: u32,
+    pub sentence: String,
+}
+
+#[derive(Debug, uniffi::Object)]
+pub struct EbookTimes {
+    /// Start, end and sentence, by start.
+    spots: Vec<(f64, f64, EbookSpot)>,
+    starts: HashMap<(u32, String), f64>,
+}
+
+#[uniffi::export]
+impl EbookTimes {
+    /// What's being read at this time.  A short pause still belongs to the sentence before it.
+    pub fn at(&self, secs: f64) -> Option<EbookSpot> {
+        let i = self.spots.partition_point(|s| s.0 <= secs + 0.05).checked_sub(1)?;
+        let (_, end, spot) = &self.spots[i];
+        (secs < end + LONGEST_PAUSE).then(|| spot.clone())
+    }
+
+    pub fn start_of(&self, part: u32, sentence: String) -> Option<f64> {
+        self.starts.get(&(part, sentence)).copied()
+    }
+}
+
+const LONGEST_PAUSE: f64 = 10.0;
+
+/// How far lengths may be apart for the same recording.  Files are often cut or joined a little differently.
+const SLACK: f64 = 15.0;
+
+/// How much of the audiobook the ebook must have times for.  Below that, it's likely another recording.
+const ENOUGH: f64 = 0.8;
+
+impl EbookTimes {
+    fn new(clips: Vec<Clip>, files: &[AudioFile], chapters: &[Chapter], duration: f64) -> Option<Self> {
+        // The ebook's own audio files in reading order, and how far each one is used.
+        let mut sounds: Vec<(&str, f64)> = Vec::new();
+        for c in &clips {
+            let end = c.end.unwrap_or(c.start).max(c.start);
+            match sounds.iter_mut().find(|s| s.0 == c.audio) {
+                Some(s) => s.1 = s.1.max(end),
+                None => sounds.push((&c.audio, end)),
+            }
+        }
+        let starts = starts_of(&sounds, files, chapters, duration)?;
+        let offsets: HashMap<&str, f64> = sounds.iter().zip(starts).map(|(s, at)| (s.0, at)).collect();
+        let mut spots: Vec<(f64, f64, EbookSpot)> = clips
+            .iter()
+            .map(|c| {
+                let offset = offsets[c.audio.as_str()];
+                (offset + c.start, offset + c.end.unwrap_or(c.start), EbookSpot { part: c.part, sentence: c.anchor.clone() })
+            })
+            .collect();
+        spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let starts = spots.iter().rev().map(|s| ((s.2.part, s.2.sentence.clone()), s.0)).collect();
+        Some(Self { spots, starts })
+    }
+}
+
+/// Where each of the ebook's audio files starts in the audiobook, or `None` if they aren't the same recording.
+/// Tries the surest signs first.
+fn starts_of(sounds: &[(&str, f64)], files: &[AudioFile], chapters: &[Chapter], duration: f64) -> Option<Vec<f64>> {
+    if sounds.is_empty() || duration <= 0.0 || sounds.iter().map(|s| s.1).sum::<f64>() < duration * ENOUGH {
+        return None;
+    }
+    // Start and length of each place a file could go to.
+    let mut at = 0.0;
+    let whole: Vec<(f64, f64)> = if files.len() < 2 {
+        vec![(0.0, duration)]
+    } else {
+        files.iter().map(|f| ({ at += f.duration_secs; at - f.duration_secs }, f.duration_secs)).collect()
+    };
+    let fits = |places: &[(f64, f64)]| places.len() == sounds.len() && places.iter().zip(sounds).all(|(p, s)| s.1 <= p.1 + 2.0);
+    let starts = |places: &[(f64, f64)]| Some(places.iter().map(|p| p.0).collect());
+
+    // The same file names.
+    let names: Vec<String> = files.iter().map(|f| bare(plain(&f.uri).rsplit('/').next().unwrap_or_default())).collect();
+    let same: Option<Vec<(f64, f64)>> = sounds
+        .iter()
+        .map(|s| {
+            let name = bare(s.0.rsplit('/').next().unwrap_or_default());
+            let mut found = names.iter().zip(&whole).filter(|(n, _)| **n == name);
+            found.next().filter(|_| found.next().is_none()).map(|(_, p)| *p)
+        })
+        .collect();
+    if let Some(places) = same.filter(|p| fits(p)) {
+        return starts(&places);
+    }
+    // As many files, or as many chapters.
+    if fits(&whole) {
+        return starts(&whole);
+    }
+    let parts: Vec<(f64, f64)> = chapters.iter().map(|c| (c.start, c.duration)).collect();
+    if fits(&parts) {
+        return starts(&parts);
+    }
+    // One after the other, if that comes to the same length.
+    let total: f64 = sounds.iter().map(|s| s.1).sum();
+    if (total - duration).abs() > SLACK {
+        return None;
+    }
+    let mut at = 0.0;
+    Some(sounds.iter().map(|s| { at += s.1; at - s.1 }).collect())
 }
 
 fn read(zip: &mut ZipArchive<File>, path: &str) -> Result<Vec<u8>, EbookError> {
@@ -360,11 +559,14 @@ struct Look {
     /// Line breaks and spaces count.
     kept: bool,
     hidden: bool,
+    /// Which of the spoken sentences, by its place in `Builder::spoken`.
+    spoken: Option<usize>,
 }
 
 #[derive(Default)]
 struct Builder {
     page: Page,
+    spoken: Vec<String>,
     runs: Vec<EbookRun>,
     /// Of the block being built.
     heading: u8,
@@ -397,9 +599,10 @@ impl Builder {
         if self.runs.is_empty() {
             (self.heading, self.quote) = (look.heading, look.quote);
         }
+        let spoken = look.spoken.map(|i| self.spoken[i].clone());
         match self.runs.last_mut() {
-            Some(r) if (r.bold, r.italic) == (look.bold, look.italic) => r.text.push_str(&out),
-            _ => self.runs.push(EbookRun { text: out, bold: look.bold, italic: look.italic }),
+            Some(r) if (r.bold, r.italic, &r.spoken) == (look.bold, look.italic, &spoken) => r.text.push_str(&out),
+            _ => self.runs.push(EbookRun { text: out, bold: look.bold, italic: look.italic, spoken }),
         }
     }
 
@@ -443,7 +646,8 @@ fn is_block(name: &str) -> bool {
     )
 }
 
-fn page(text: &str, path: &str) -> Page {
+/// `spoken` are the ids of the elements that have a time.
+fn page(text: &str, path: &str, spoken: &HashSet<String>) -> Page {
     let mut b = Builder::default();
     let mut r = reader(text);
     let mut open: Vec<(String, Look)> = Vec::new();
@@ -456,7 +660,12 @@ fn page(text: &str, path: &str) -> Page {
                     b.end_block();
                 }
                 // Old pages mark places with <a name="...">.
-                b.waiting.extend(attr(e, "id").or_else(|| attr(e, "name").filter(|_| name == "a")));
+                let id = attr(e, "id").or_else(|| attr(e, "name").filter(|_| name == "a"));
+                if let Some(id) = id.as_ref().filter(|i| spoken.contains(*i)) {
+                    look.spoken = Some(b.spoken.len());
+                    b.spoken.push(id.clone());
+                }
+                b.waiting.extend(id);
                 match name.as_str() {
                     "br" if !look.hidden => b.text("\n", Look { kept: true, ..look }),
                     "hr" if !look.hidden => {
@@ -661,8 +870,9 @@ mod tests {
             "<html><head><title>No</title></head><body><p>\n  A  <b>bold</b>\n <i>and <b>both</b></i>,&nbsp;caf&eacute; &#8212; R&amp;D.</p>\
              <blockquote><p>Quoted<br/>twice </p></blockquote><hr/><img src='../pics/map%201.png' alt=' A  map '/><p> </p><h2>Next</h2></body></html>",
             "text/a.xhtml",
+            &HashSet::new(),
         );
-        let run = |text: &str, bold, italic| EbookRun { text: text.into(), bold, italic };
+        let run = |text: &str, bold, italic| EbookRun { text: text.into(), bold, italic, spoken: None };
         assert_eq!(
             p.blocks,
             [
@@ -681,7 +891,7 @@ mod tests {
 
     #[test]
     fn gets_through_careless_pages() {
-        let p = page("<body><p>One<p>Two <b>bold<br>line</p><p>Fish & chips &unknown; x</i></p></div><p>Last", "a.html");
+        let p = page("<body><p>One<p>Two <b>bold<br>line</p><p>Fish & chips &unknown; x</i></p></div><p>Last", "a.html", &HashSet::new());
         assert_eq!(text(&p.blocks), ["One", "Two bold\nline", "Fish & chips &unknown; x", "Last"]);
         let EbookBlock::Text { runs, .. } = &p.blocks[2] else { panic!() };
         assert!(!runs[0].bold);
@@ -696,6 +906,75 @@ mod tests {
         let with = |how: &str| epub(&[CONTAINER, opf, ("META-INF/encryption.xml", &lock(how)), ("OEBPS/a.html", "<p>Hi</p>")]);
         assert_eq!(with("http://www.w3.org/2001/04/xmlenc#aes128-cbc").err(), Some(EbookError::Protected));
         assert_eq!(with(FONTS_ONLY[0]).unwrap().part_count(), 1);
+    }
+
+    fn file(name: &str, duration_secs: f64) -> AudioFile {
+        AudioFile { uri: format!("content://x/document/Books%2F{name}"), title: "Tag".into(), duration_secs, chapters: vec![] }
+    }
+
+    #[test]
+    fn finds_the_sentence_being_read() {
+        let b = epub(&[
+            CONTAINER,
+            (
+                "OEBPS/book.opf",
+                r#"<package><manifest><item id="a" href="a.html" media-overlay="sa"/><item id="b" href="b.html" media-overlay="sb"/><item id="c" href="c.html"/>
+                <item id="sa" href="smil/a.smil"/><item id="sb" href="smil/b.smil"/></manifest><spine><itemref idref="a"/><itemref idref="c"/><itemref idref="b"/></spine></package>"#,
+            ),
+            ("OEBPS/a.html", r#"<body><p>Before <span id="s1">One <i>is</i></span> <span id="s2">Two</span></p><p id="s3">Three</p></body>"#),
+            ("OEBPS/b.html", r#"<p id="s1">Four</p>"#),
+            ("OEBPS/c.html", r#"<p id="s1">Silent</p>"#),
+            (
+                "OEBPS/smil/a.smil",
+                r#"<smil><body><seq epub:textref="../a.html"><par><text src="../a.html#s1"/><audio src="../au/1.mp3" clipBegin="0:00:01" clipEnd="0:00:10.5"/></par>
+                <par><audio src="../au/1.mp3" clipBegin="10.5s" clipEnd="20000ms"/><text src="../a.html#s2"/></par>
+                <par><text src="../a.html#s3"/><audio src="../au/1.mp3" clipBegin="00:20" clipEnd="0.5min"/></par><par><text src="../a.html#s9"/></par></seq></body></smil>"#,
+            ),
+            ("OEBPS/smil/b.smil", r#"<smil><par><text src="../b.html#s1"/><audio src="../au/2.mp3" clipBegin="0" clipEnd="28s"/></par></smil>"#),
+        ])
+        .unwrap();
+        assert!(b.has_times());
+        let EbookBlock::Text { runs, .. } = &b.part(0).unwrap()[0] else { panic!() };
+        let said: Vec<_> = runs.iter().map(|r| (r.text.as_str(), r.spoken.as_deref())).collect();
+        assert_eq!(said, [("Before ", None), ("One ", Some("s1")), ("is", Some("s1")), (" ", None), ("Two", Some("s2"))]);
+
+        let t = b.times(vec![file("a.mp3", 32.0), file("b.mp3", 30.0)], vec![], 62.0).unwrap();
+        let at = |secs| t.at(secs).map(|s| (s.part, s.sentence));
+        assert_eq!(at(0.0), None);
+        assert_eq!(at(1.0), Some((0, "s1".into())));
+        assert_eq!(at(10.5), Some((0, "s2".into())));
+        assert_eq!(at(31.0), Some((0, "s3".into())));
+        assert_eq!(at(32.0), Some((2, "s1".into())));
+        assert_eq!((t.start_of(2, "s1".into()), t.start_of(1, "s1".into())), (Some(32.0), None));
+        assert!(b.times(vec![file("a.mp3", 32.0), file("b.mp3", 300.0)], vec![], 332.0).is_none());
+        let plain = epub(&[CONTAINER, ("OEBPS/book.opf", r#"<package><manifest><item id="a" href="a.html"/></manifest><spine><itemref idref="a"/></spine></package>"#)]).unwrap();
+        assert!(!plain.has_times() && plain.times(vec![], vec![], 62.0).is_none());
+    }
+
+    #[test]
+    fn matches_the_ebooks_audio_to_the_audiobook() {
+        let two = [("au/01.mp3", 98.0), ("au/02.mp3", 199.0)];
+        let chapters = |lengths: &[f64]| {
+            let mut at = 0.0;
+            lengths.iter().map(|&d| Chapter { title: "C".into(), start: { at += d; at - d }, duration: d }).collect::<Vec<_>>()
+        };
+        // Names win over order.
+        assert_eq!(starts_of(&two, &[file("02.m4a", 200.0), file("01.m4a", 100.0)], &[], 300.0), Some(vec![200.0, 0.0]));
+        assert_eq!(starts_of(&two, &[file("x.mp3", 100.0), file("y.mp3", 200.0)], &[], 300.0), Some(vec![0.0, 100.0]));
+        assert_eq!(starts_of(&two, &[file("x.m4b", 300.0)], &chapters(&[100.0, 200.0]), 300.0), Some(vec![0.0, 100.0]));
+        assert_eq!(starts_of(&two, &[], &chapters(&[50.0, 100.0, 150.0]), 300.0), Some(vec![0.0, 98.0]));
+        assert_eq!(starts_of(&[("all.mp3", 299.0)], &[file("x.m4b", 300.0)], &[], 300.0), Some(vec![0.0]));
+        // Other recordings: too long, too short, or cut in another way.
+        assert_eq!(starts_of(&two, &[file("x.m4b", 200.0)], &[], 200.0), None);
+        assert_eq!(starts_of(&two, &[file("x.m4b", 900.0)], &[], 900.0), None);
+        assert_eq!(starts_of(&two, &[file("x.mp3", 165.0), file("y.mp3", 165.0)], &[], 330.0), None);
+        assert_eq!(starts_of(&[], &[], &[], 300.0), None);
+    }
+
+    #[test]
+    fn reads_every_way_to_write_a_time() {
+        let all = ["1:02:03.5", "02:03", "7.75", "7.75s", "250ms", "1.5min", "2h", "npt=4s", "", "x", "-3s"].map(clock);
+        assert_eq!(all, [Some(3723.5), Some(123.0), Some(7.75), Some(7.75), Some(0.25), Some(90.0), Some(7200.0), Some(4.0), None, None, None]);
     }
 
     #[test]
