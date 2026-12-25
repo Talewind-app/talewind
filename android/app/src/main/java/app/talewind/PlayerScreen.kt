@@ -94,6 +94,8 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
     var panel by remember { mutableStateOf<Panel?>(null) }
     var noteFor by remember { mutableStateOf<Bookmark?>(null) }
     var clipFrom by remember { mutableDoubleStateOf(0.0) }
+    val supporter by LocalContext.current.talewind.supporter.collectAsState()
+    var showSupporter by remember { mutableStateOf(false) }
     val video = ui.videoAspect?.takeIf { prefs.showVideo }
     val fullScreen by vm.fullScreen.collectAsState()
     if (video != null) SmallWindowOnLeaving(prefs.smallWindow && ui.isPlaying, video)
@@ -139,7 +141,9 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
         ModalBottomSheet(onDismissRequest = { panel = null }) {
             when (p) {
                 Panel.Chapters -> ChapterList(vm, ui, onDone = { panel = null })
-                Panel.Bookmarks -> BookmarkList(vm, onJump = { vm.jumpTo(it); panel = null }, onEdit = { panel = null; noteFor = it }, onClip = { clipFrom = it; panel = Panel.Clip })
+                Panel.Bookmarks -> BookmarkList(vm, onJump = { vm.jumpTo(it); panel = null }, onEdit = { panel = null; noteFor = it }, supporter, onClip = {
+                    if (supporter) { clipFrom = it; panel = Panel.Clip } else { panel = null; showSupporter = true }
+                })
                 Panel.History -> HistoryList(vm, ui, onJump = { vm.jumpTo(it); panel = null })
                 Panel.Speed -> SpeedPanel(vm, ui)
                 Panel.Sleep -> SleepPanel(vm, ui, onDone = { panel = null })
@@ -147,6 +151,7 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
             }
         }
     }
+    if (showSupporter) SupporterDialog(onDismiss = { showSupporter = false })
     noteFor?.let { b ->
         TextDialog(
             "Bookmark at ${clock(b.timeSecs)}", "Note", b.note.orEmpty(), "Save", onDone = { noteFor = null },
@@ -271,13 +276,13 @@ private fun ChapterList(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
 }
 
 @Composable
-private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: (Bookmark) -> Unit, onClip: (Double) -> Unit) {
+private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: (Bookmark) -> Unit, supporter: Boolean, onClip: (Double) -> Unit) {
     var marks by remember { mutableStateOf(vm.bookmarks()) }
     PanelTitle("Bookmarks")
     // Whoever wants to share something has just heard it.
     TextButton(onClick = { onClip(vm.ui.value.positionSecs - CLIP_SECS) }, Modifier.padding(horizontal = 4.dp)) {
         Icon(Icons.Default.Share, null, Modifier.padding(end = 8.dp))
-        Text("Share a clip of what you just heard")
+        Text("Share a clip of what you just heard" + if (supporter) "" else " (supporters)")
     }
     if (marks.isEmpty()) Text("No bookmarks in this book yet.", Modifier.padding(16.dp).padding(bottom = 24.dp))
     LazyColumn {
