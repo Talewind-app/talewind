@@ -69,6 +69,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
     /** What's in the player right now. Set by the player service while it runs. */
     var playing: (() -> Playing)? = null
 
+    val podcasts by lazy { PodcastFeeds(this) }
     val widgets by lazy { Widgets(this) }
 
     /** Hands a press on the widget to the player, or false when it has no book. Set by the player service while it runs. */

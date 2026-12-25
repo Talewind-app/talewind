@@ -2,7 +2,7 @@
 //! the actions of the library screen.
 
 use crate::chapters::{chapters_of_files, natural_cmp, AudioFile};
-use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS};
+use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS, ONLY_BOOKS};
 use crate::Chapter;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -137,7 +137,7 @@ fn all_folders(c: &Connection) -> rusqlite::Result<Vec<Folder>> {
 }
 
 fn all_books(c: &Connection) -> rusqlite::Result<Vec<Book>> {
-    c.prepare(&format!("SELECT {BOOK_COLS} FROM books"))?.query_map([], row_to_book)?.collect()
+    c.prepare(&format!("SELECT {BOOK_COLS} FROM books WHERE {ONLY_BOOKS}"))?.query_map([], row_to_book)?.collect()
 }
 
 pub(crate) fn get_book(c: &Connection, id: i64) -> rusqlite::Result<Option<Book>> {

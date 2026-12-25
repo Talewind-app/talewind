@@ -9,6 +9,7 @@ import androidx.media3.common.Player
 import uniffi.talewind_core.AudioFile
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.Chapter
+import uniffi.talewind_core.Episode
 import uniffi.talewind_core.ServerTrack
 import uniffi.talewind_core.chapterAt
 
@@ -32,6 +33,9 @@ fun serverBookItems(book: Book, tracks: List<ServerTrack>, coverUrl: String?): L
     val total = tracks.last().let { it.startSecs + it.durationSecs }
     return tracks.map { bookItem(book, it.url, it.startSecs, total, coverUrl) }
 }
+
+/** The feed can be wrong about the length, so the player finds out by itself. */
+fun episodeItem(book: Book, episode: Episode): MediaItem = bookItem(book, episode.audio, 0.0, 0.0, episode.picture)
 
 /** The same for each file of the book, and the same as in [CarLibrary], so that cars can mark what's playing. */
 fun bookMediaId(bookId: Long) = "book:$bookId"

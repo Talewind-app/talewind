@@ -24,7 +24,8 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultAssetLoaderFactory
@@ -48,12 +49,34 @@ import kotlin.coroutines.resumeWithException
 
 /** Files and http as usual, plus the sign-in and extra headers on requests to the servers and only there. */
 @OptIn(UnstableApi::class)
-fun bookDataSources(context: Context): DataSource.Factory =
-    ResolvingDataSource.Factory(DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setUserAgent("Talewind"))) { spec ->
+fun bookDataSources(context: Context): DataSource.Factory {
+    val http = DefaultHttpDataSource.Factory().setUserAgent("Talewind")
+    // Podcasts are often passed on from https to http and back, to count their listeners.
+    val web = DefaultHttpDataSource.Factory().setUserAgent("Talewind").setAllowCrossProtocolRedirects(true)
+    return DataSource.Factory { ServerOrWeb(context, DefaultDataSource(context, http.createDataSource()), DefaultDataSource(context, web.createDataSource())) }
+}
+
+@OptIn(UnstableApi::class)
+private class ServerOrWeb(private val context: Context, private val server: DataSource, private val web: DataSource) : DataSource {
+    private var used: DataSource = web
+
+    override fun addTransferListener(listener: TransferListener) {
+        server.addTransferListener(listener)
+        web.addTransferListener(listener)
+    }
+
+    override fun open(spec: DataSpec): Long {
         // Runs on a loading thread for every connection, so a long book outlives its hourly tokens.
         val headers = context.talewind.servers.headersFor(spec.uri.toString())
-        if (headers.isEmpty()) spec else spec.withAdditionalHeaders(headers)
+        used = if (headers.isEmpty()) web else server
+        return used.open(if (headers.isEmpty()) spec else spec.withAdditionalHeaders(headers))
     }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int) = used.read(buffer, offset, length)
+    override fun getUri() = used.uri
+    override fun getResponseHeaders() = used.responseHeaders
+    override fun close() = used.close()
+}
 
 /** Cuts short pieces out of books, as sound files that any app can take. */
 @OptIn(UnstableApi::class)
