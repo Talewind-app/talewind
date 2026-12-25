@@ -21,7 +21,7 @@ The [issues](https://github.com/elric667/talewind/issues) hold all the coming wo
 ## Set up
 You need:
 - Rust, with `rustup target add aarch64-linux-android x86_64-linux-android` and `cargo install cargo-ndk`
-- Android Studio with SDK 35 and NDK 27.2.12479018
+- Android Studio with SDK 36 and NDK 27.2.12479018
 - Java 17 (the one in Android Studio may be newer, so choose 17 under Settings > Build Tools > Gradle)
 
 `cargo-ndk` finds the NDK through `ANDROID_NDK_HOME`, so point that at the NDK's folder if the build can't find it.
