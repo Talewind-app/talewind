@@ -24,6 +24,8 @@ data class Prefs(
     val globalSpeedOn: Boolean = false,
     val globalSpeed: Float = 1f,
     val boostVolume: Boolean = false,
+    /** Other apps' sound doesn't pause the book, and the book doesn't pause theirs. */
+    val playAlong: Boolean = false,
     /** Above 2.5×, play the words slower and shorten the pauses to make up for it. */
     val shortenPauses: Boolean = true,
     /** At every speed, cut long silences short. An extra of the Supporter app. */
@@ -92,7 +94,7 @@ class Settings(context: Context) {
             .putInt("skipBack", p.skipBackSecs).putInt("skipForward", p.skipForwardSecs)
             .putInt("smartRewind", p.smartRewindSecs)
             .putBoolean("globalSpeedOn", p.globalSpeedOn).putFloat("globalSpeed", p.globalSpeed)
-            .putBoolean("boost", p.boostVolume).putBoolean("shortenPauses", p.shortenPauses).putBoolean("shortenSilences", p.shortenSilences)
+            .putBoolean("boost", p.boostVolume).putBoolean("playAlong", p.playAlong).putBoolean("shortenPauses", p.shortenPauses).putBoolean("shortenSilences", p.shortenSilences)
             .putBoolean("autoplay", p.autoplay).putBoolean("autoplayFinished", p.autoplayFinished)
             .putBoolean("autoSleep", p.autoSleep).putInt("lastSleep", p.lastSleep)
             .putBoolean("autoSleepHoursOn", p.autoSleepHoursOn).putInt("autoSleepFrom", p.autoSleepFrom).putInt("autoSleepUntil", p.autoSleepUntil)
@@ -119,6 +121,7 @@ class Settings(context: Context) {
             globalSpeedOn = store.getBoolean("globalSpeedOn", d.globalSpeedOn),
             globalSpeed = store.getFloat("globalSpeed", d.globalSpeed),
             boostVolume = store.getBoolean("boost", d.boostVolume),
+            playAlong = store.getBoolean("playAlong", d.playAlong),
             shortenPauses = store.getBoolean("shortenPauses", d.shortenPauses),
             shortenSilences = store.getBoolean("shortenSilences", d.shortenSilences),
             autoplay = store.getBoolean("autoplay", d.autoplay),

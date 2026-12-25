@@ -12,7 +12,6 @@ import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.core.content.IntentCompat
 import androidx.core.os.bundleOf
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
@@ -83,6 +82,7 @@ class PlaybackService : MediaLibraryService() {
     private var chapters: List<Chapter> = emptyList()
     private lateinit var sleep: SleepKeeper
     private lateinit var edges: EdgeSkipper
+    private lateinit var calls: CallPauser
 
     /** The sleep timer just stopped the book, and a shake may start it again: Android mustn't put the service aside. */
     private var awaitingShake = false
@@ -100,10 +100,7 @@ class PlaybackService : MediaLibraryService() {
         settings = talewind.settings
         player = ExoPlayer.Builder(this, SteadySound(this, speechSpeed))
             .setMediaSourceFactory(DefaultMediaSourceFactory(bookDataSources(this)))
-            .setAudioAttributes(
-                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
-                /* handleAudioFocus = */ true,
-            )
+            .setAudioAttributes(SOUND, /* handleAudioFocus = */ !settings.now.playAlong)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
@@ -126,6 +123,7 @@ class PlaybackService : MediaLibraryService() {
             override fun onPlaybackParametersChanged(parameters: PlaybackParameters) = showButtons()
         })
         attachBoost(player.audioSessionId)
+        calls = CallPauser(this, player)
         talewind.unloadBook = ::unload
         talewind.playing = ::playing
         talewind.widgetPressed = ::widgetPressed
@@ -143,6 +141,7 @@ class PlaybackService : MediaLibraryService() {
             settings.prefs.combine(talewind.supporter) { p, supporter -> p.copy(shortenSilences = p.shortenSilences && supporter) }.collect {
                 showButtons()
                 runCatching { boost?.enabled = it.boostVolume }
+                player.setAudioAttributes(SOUND, !it.playAlong)
                 val changed = speechSpeed.shortenPauses != it.shortenPauses || speechSpeed.shortenSilences != it.shortenSilences
                 speechSpeed.shortenPauses = it.shortenPauses
                 speechSpeed.shortenSilences = it.shortenSilences
@@ -155,6 +154,7 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             while (true) {
                 paceDownloads()
+                calls.look(settings.now.playAlong)
                 delay(500)
             }
         }
