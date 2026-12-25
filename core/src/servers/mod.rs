@@ -481,7 +481,12 @@ impl ServerClient {
     pub fn sync_book(&self, library: Arc<BookLibrary>, book_id: i64) -> Result<Book> {
         let book = library.book(book_id)?.ok_or(ServerError::NotFound)?;
         let (Some(item_id), true) = (book.remote_item.clone(), book.server == Some(self.kind)) else { return Ok(book) };
-        match decide(&book, self.progress(&item_id)?) {
+        let remote = self.progress(&item_id)?;
+        let late = match &remote {
+            Some(r) => library.was_sent(book_id, r.updated_ms / 1000)?,
+            None => false,
+        };
+        match decide(&book, remote, late) {
             SyncAction::Push => self.push(&library, &book, &item_id)?,
             SyncAction::Pull(r) => {
                 let position = if r.finished { book.duration_secs } else { r.position_secs };
@@ -579,6 +584,9 @@ impl ServerClient {
     }
 
     fn push(&self, library: &BookLibrary, book: &Book, item_id: &str) -> Result<()> {
+        if let Some(played_at) = book.last_played_at {
+            library.note_sending(book.id, played_at)?;
+        }
         match self.kind {
             ServerKind::Audiobookshelf => audiobookshelf::push(self, book, item_id)?,
             ServerKind::Jellyfin => jellyfin::push(self, book, item_id)?,
@@ -656,13 +664,16 @@ enum SyncAction {
     Nothing,
 }
 
-fn decide(local: &Book, remote: Option<RemoteProgress>) -> SyncAction {
+/// `ours` says that the server's place was sent from here.
+fn decide(local: &Book, remote: Option<RemoteProgress>, ours: bool) -> SyncAction {
     let played = local.last_played_at.unwrap_or(0);
     match remote {
         None if local.sync_pending => SyncAction::Push,
         None => SyncAction::Nothing,
         // Servers keep milliseconds, this library whole seconds.
         Some(r) if local.sync_pending && played >= r.updated_ms / 1000 => SyncAction::Push,
+        // An older place from here arrived late and replaced the newest one.
+        Some(r) if ours && played > r.updated_ms / 1000 => SyncAction::Push,
         // Plex drops places in a file's first minute, and stamps what it's sent with its own clock. So
         // its answer only counts when it's clearly from a later play than the one here.
         Some(r) if local.server == Some(ServerKind::Plex) && r.updated_ms / 1000 <= played + plex::CLOCK_SLACK_SECS => {

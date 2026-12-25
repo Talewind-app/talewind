@@ -10,6 +10,7 @@ pub mod history;
 pub mod stats;
 pub mod cue;
 pub mod library;
+pub mod sends;
 pub mod skips;
 pub mod pdfs;
 pub mod linked;
