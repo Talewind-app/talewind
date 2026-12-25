@@ -318,7 +318,10 @@ impl BookLibrary {
     }
 
     pub fn folder(&self, id: i64) -> Result<Option<Folder>, LibraryError> {
-        Ok(all_folders(&self.conn())?.into_iter().find(|f| f.id == id))
+        let c = self.conn();
+        let mut folders = all_folders(&c)?;
+        fill_totals(&mut folders, &all_books(&c)?);
+        Ok(folders.into_iter().find(|f| f.id == id))
     }
 
     /// The folder called `name` directly inside `parent`, if there is one.
@@ -618,6 +621,8 @@ mod tests {
         let top = l.shelf(None, SortBy::Title, BookFilter::All, "".into()).unwrap();
         assert!(top.books.is_empty());
         assert_eq!((top.folders[0].book_count, top.folders[0].progress), (2, 0.25));
+        // Looked up by itself, as cars do with linked folders, it says the same.
+        assert_eq!(l.folder(top.folders[0].id).unwrap().unwrap(), top.folders[0]);
         // Search looks through the folders below, a folder can't go into itself.
         assert_eq!(titles(&l.shelf(None, SortBy::Title, BookFilter::All, "book".into()).unwrap()), ["Book 2", "Book 10"]);
         assert_eq!(titles(&l.shelf(Some(inner), SortBy::Title, BookFilter::All, "book".into()).unwrap()), ["Book 10"]);
