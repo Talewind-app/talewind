@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import uniffi.talewind_core.bookmarksAsText
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.ListeningSession
@@ -318,6 +319,19 @@ private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: 
     TextButton(onClick = { onClip(vm.ui.value.positionSecs - CLIP_SECS) }, Modifier.padding(horizontal = 4.dp)) {
         Icon(Icons.Default.Share, null, Modifier.padding(end = 8.dp))
         Text("Share a clip of what you just heard" + if (supporter) "" else " (supporters)")
+    }
+    val context = LocalContext.current
+    if (marks.any { it.kind.madeBy == null }) {
+        TextButton(
+            onClick = {
+                val ui = vm.ui.value
+                ui.book?.let { b -> bookmarksAsText(b.title, b.author, marks, ui.chapters)?.let { shareNotes(context, b.title, it) } }
+            },
+            Modifier.padding(horizontal = 4.dp),
+        ) {
+            Icon(Icons.Default.Description, null, Modifier.padding(end = 8.dp))
+            Text("Share your bookmarks and notes")
+        }
     }
     if (marks.isEmpty()) Text("No bookmarks in this book yet.", Modifier.padding(16.dp).padding(bottom = 24.dp))
     LazyColumn {
