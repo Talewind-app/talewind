@@ -14,6 +14,7 @@ pub mod library;
 pub mod sends;
 pub mod skips;
 pub mod pdfs;
+pub mod opml;
 pub mod podcasts;
 pub mod linked;
 pub mod report;
