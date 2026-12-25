@@ -71,6 +71,7 @@ fun LibraryScreen(
     library: LibraryViewModel,
     player: PlayerViewModel,
     snackbar: SnackbarHostState,
+    onOpenPodcasts: () -> Unit,
     onOpenServer: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -79,6 +80,9 @@ fun LibraryScreen(
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     var ask by remember { mutableStateOf<Ask?>(null) }
     var askCloud by remember { mutableStateOf(false) }
+    val app = LocalContext.current.talewind
+    val changes by app.libraryChanges.collectAsState()
+    val hasPodcasts = remember(changes) { app.library.podcasts().isNotEmpty() }
     val linked = LocalContext.current.talewind.linked
     val checking by linked.progress.collectAsState()
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) library.importFiles(it) }
@@ -98,6 +102,8 @@ fun LibraryScreen(
                     },
                     actions = {
                         IconButton(onClick = { library.search("") }) { Icon(Icons.Default.Search, "Search") }
+                        // Only for those who use them: this is a book player first.
+                        if (hasPodcasts) IconButton(onClick = onOpenPodcasts) { Icon(Icons.Default.Podcasts, "Podcasts") }
                         SortMenu(ui.sort, prefs.grid, library)
                         SyncButton(player)
                         IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Servers") }
@@ -116,6 +122,7 @@ fun LibraryScreen(
                         MenuItem("Add a folder", Icons.Default.DriveFolderUpload) { open = false; tree.launch(null) }
                         MenuItem("Add a cloud folder", Icons.Default.CloudDownload) { open = false; askCloud = true }
                         MenuItem("New library folder", Icons.Default.CreateNewFolder) { open = false; ask = Ask.NewFolder }
+                        if (!hasPodcasts) MenuItem("Podcasts", Icons.Default.Podcasts) { open = false; onOpenPodcasts() }
                     }
                 }
             }

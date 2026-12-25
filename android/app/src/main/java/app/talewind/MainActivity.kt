@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Library, Server, Settings, Stats, Storage, Report }
+private enum class Screen { Library, Server, Settings, Stats, Storage, Report, Podcasts }
 
 @Composable
 fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: ServerViewModel) {
@@ -109,6 +109,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
         screen == Screen.Storage -> StorageScreen(onBack = { screen = Screen.Settings })
         screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
-        else -> LibraryScreen(library, vm, snackbar, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
+        screen == Screen.Podcasts -> PodcastsScreen(vm, snackbar, onBack = toLibrary)
+        else -> LibraryScreen(library, vm, snackbar, onOpenPodcasts = { screen = Screen.Podcasts }, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
     }
 }

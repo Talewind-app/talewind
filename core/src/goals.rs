@@ -1,6 +1,6 @@
 //! What encourages listening: types of books, books finished over time, and milestones.
 
-use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS};
+use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS, ONLY_BOOKS};
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// `books.genre_from`: where a book's genre comes from.
@@ -32,7 +32,9 @@ pub(crate) fn prepare(c: &Connection) -> rusqlite::Result<()> {
     }
     // Going back a little from the end and finishing again is still the same time.
     c.execute_batch(
-        "CREATE TRIGGER IF NOT EXISTS book_finished AFTER UPDATE OF finished ON books WHEN NEW.finished AND NOT OLD.finished
+        "DROP TRIGGER IF EXISTS book_finished;
+         -- Episodes of podcasts aren't finished books.
+         CREATE TRIGGER book_finished AFTER UPDATE OF finished ON books WHEN NEW.finished AND NOT OLD.finished AND NEW.uri NOT LIKE 'episode:%'
          BEGIN
            INSERT INTO finishes (book_id, finished_at)
              SELECT NEW.id, COALESCE(NEW.last_played_at, CAST(strftime('%s', 'now') AS INTEGER))
@@ -174,7 +176,7 @@ impl BookLibrary {
     /// Books whose tags haven't been read for their genre yet.
     pub fn books_without_look(&self) -> Result<Vec<Book>, LibraryError> {
         let c = self.conn();
-        let mut s = c.prepare(&format!("SELECT {BOOK_COLS} FROM books WHERE genre_from = ?1 ORDER BY last_played_at DESC"))?;
+        let mut s = c.prepare(&format!("SELECT {BOOK_COLS} FROM books WHERE genre_from = ?1 AND {ONLY_BOOKS} ORDER BY last_played_at DESC"))?;
         let books = s.query_map([NOT_LOOKED], row_to_book)?.collect::<Result<_, _>>()?;
         Ok(books)
     }
@@ -183,7 +185,7 @@ impl BookLibrary {
     pub fn book_to_ask_about(&self) -> Result<Option<Book>, LibraryError> {
         let c = self.conn();
         let sql = format!(
-            "SELECT {BOOK_COLS} FROM books WHERE genre IS NULL AND genre_from = ?1
+            "SELECT {BOOK_COLS} FROM books WHERE genre IS NULL AND genre_from = ?1 AND {ONLY_BOOKS}
                AND (SELECT SUM(ended_at - started_at) FROM listening WHERE book_id = books.id) >= ?2
              ORDER BY last_played_at DESC LIMIT 1"
         );

@@ -1,7 +1,7 @@
 //! Local library: books stored in SQLite, with saved positions and bookmarks.
 
 use crate::servers::ServerKind;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -148,6 +148,9 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
 pub(crate) const BOOK_COLS: &str = "id, title, author, uri, duration, position, speed, finished, last_played_at, remote_item, sync_pending, \
      last_synced_at, folder_id, cloud";
 
+/// A podcast episode that was played has a row among the books too, for its place, speed and bookmarks.  This leaves those out.
+pub(crate) const ONLY_BOOKS: &str = "uri NOT LIKE 'episode:%'";
+
 #[uniffi::export]
 impl BookLibrary {
     /// Opens (or creates) the library database at `path`. Use ":memory:" for tests.
@@ -204,10 +207,16 @@ impl BookLibrary {
     pub fn books(&self) -> Result<Vec<Book>, LibraryError> {
         let c = self.conn.lock().unwrap();
         let mut s = c.prepare(&format!(
-            "SELECT {BOOK_COLS} FROM books ORDER BY last_played_at IS NULL, last_played_at DESC, title COLLATE NOCASE"
+            "SELECT {BOOK_COLS} FROM books WHERE {ONLY_BOOKS} ORDER BY last_played_at IS NULL, last_played_at DESC, title COLLATE NOCASE"
         ))?;
         let rows = s.query_map([], row_to_book)?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// The book or episode that goes on when the person just presses play.
+    pub fn last_book(&self) -> Result<Option<Book>, LibraryError> {
+        let sql = format!("SELECT {BOOK_COLS} FROM books WHERE last_played_at IS NOT NULL AND NOT finished ORDER BY last_played_at DESC, title COLLATE NOCASE LIMIT 1");
+        Ok(self.conn().query_row(&sql, [], row_to_book).optional()?)
     }
 
     pub fn book(&self, id: i64) -> Result<Option<Book>, LibraryError> {

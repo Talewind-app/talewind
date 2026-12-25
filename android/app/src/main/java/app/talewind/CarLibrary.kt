@@ -18,9 +18,6 @@ import uniffi.talewind_core.SortBy
 import uniffi.talewind_core.chapterAt
 import java.text.Normalizer
 
-/** The book that goes on when the person just presses play. */
-fun BookLibrary.lastBook(): Book? = books().firstOrNull { it.lastPlayedAt != null && !it.finished }
-
 /** What a car or a headset asked to play: a book from where it was, or from `atSecs`. */
 class Wanted(val bookId: Long, val atSecs: Double?)
 

@@ -2,7 +2,7 @@
 
 use crate::cue::decode;
 use crate::ebook::{attr, reader, squeezed, words};
-use crate::library::{BookLibrary, LibraryError};
+use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS};
 use quick_xml::events::{BytesStart, Event};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
@@ -65,6 +65,10 @@ pub struct Episode {
     pub duration_secs: f64,
     pub picture: Option<String>,
     pub fresh: bool,
+    /// Once it has been played, what the player and the library know it by.
+    pub book_id: Option<i64>,
+    pub position_secs: f64,
+    pub finished: bool,
 }
 
 pub(crate) fn prepare(c: &Connection) -> rusqlite::Result<()> {
@@ -113,6 +117,29 @@ fn row_to_podcast(r: &rusqlite::Row) -> rusqlite::Result<Podcast> {
         episodes: r.get(6)?,
         fresh: r.get(7)?,
         latest: r.get(8)?,
+    })
+}
+
+/// What the player found out about an episode is better than what the feed says.
+const EPISODE: &str = "SELECT e.id, e.podcast_id, e.title, e.about, e.audio, e.video, e.published,
+    CASE WHEN b.duration > 0 THEN b.duration ELSE e.duration END, COALESCE(e.picture, p.picture), e.fresh, b.id, COALESCE(b.position, 0), COALESCE(b.finished, 0)
+  FROM episodes e JOIN podcasts p ON p.id = e.podcast_id LEFT JOIN books b ON b.uri = 'episode:' || e.id";
+
+fn row_to_episode(r: &rusqlite::Row) -> rusqlite::Result<Episode> {
+    Ok(Episode {
+        id: r.get(0)?,
+        podcast_id: r.get(1)?,
+        title: r.get(2)?,
+        about: r.get(3)?,
+        audio: r.get(4)?,
+        video: r.get(5)?,
+        published: r.get(6)?,
+        duration_secs: r.get(7)?,
+        picture: r.get(8)?,
+        fresh: r.get(9)?,
+        book_id: r.get(10)?,
+        position_secs: r.get(11)?,
+        finished: r.get(12)?,
     })
 }
 
@@ -176,9 +203,34 @@ impl BookLibrary {
 
 #[uniffi::export]
 impl BookLibrary {
-    pub fn unfollow_podcast(&self, id: i64) -> Result<(), LibraryError> {
-        self.conn().execute("DELETE FROM podcasts WHERE id = ?1", [id])?;
-        Ok(())
+    /// Forgets the podcast and the places in its episodes.  Returns the ids those had in the player.
+    pub fn unfollow_podcast(&self, id: i64) -> Result<Vec<i64>, LibraryError> {
+        let mut c = self.conn();
+        let t = c.transaction()?;
+        let played = t
+            .prepare("DELETE FROM books WHERE uri IN (SELECT 'episode:' || id FROM episodes WHERE podcast_id = ?1) RETURNING id")?
+            .query_map([id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        t.execute("DELETE FROM podcasts WHERE id = ?1", [id])?;
+        t.commit()?;
+        Ok(played)
+    }
+
+    /// The episode as the player knows it, with its place, speed and bookmarks.
+    pub fn book_of_episode(&self, episode_id: i64) -> Result<Option<Book>, LibraryError> {
+        let c = self.conn();
+        c.execute(
+            "INSERT OR IGNORE INTO books (title, author, uri)
+             SELECT e.title, p.title, 'episode:' || e.id FROM episodes e JOIN podcasts p ON p.id = e.podcast_id WHERE e.id = ?1",
+            [episode_id],
+        )?;
+        let sql = format!("SELECT {BOOK_COLS} FROM books WHERE uri = 'episode:' || ?1");
+        Ok(c.query_row(&sql, [episode_id], row_to_book).optional()?)
+    }
+
+    /// The episode behind something in the player, or None if that's a book.
+    pub fn episode_of_book(&self, book_id: i64) -> Result<Option<Episode>, LibraryError> {
+        Ok(self.conn().query_row(&format!("{EPISODE} WHERE b.id = ?1"), [book_id], row_to_episode).optional()?)
     }
 
     /// The ones with the newest episodes first.
@@ -196,26 +248,8 @@ impl BookLibrary {
     /// Newest first.
     pub fn episodes(&self, podcast_id: i64) -> Result<Vec<Episode>, LibraryError> {
         let c = self.conn();
-        let mut s = c.prepare(
-            "SELECT id, podcast_id, title, about, audio, video, published, duration, picture, fresh FROM episodes
-             WHERE podcast_id = ?1 ORDER BY published IS NULL, published DESC, id",
-        )?;
-        let all = s
-            .query_map([podcast_id], |r| {
-                Ok(Episode {
-                    id: r.get(0)?,
-                    podcast_id: r.get(1)?,
-                    title: r.get(2)?,
-                    about: r.get(3)?,
-                    audio: r.get(4)?,
-                    video: r.get(5)?,
-                    published: r.get(6)?,
-                    duration_secs: r.get(7)?,
-                    picture: r.get(8)?,
-                    fresh: r.get(9)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
+        let mut s = c.prepare(&format!("{EPISODE} WHERE e.podcast_id = ?1 ORDER BY e.published IS NULL, e.published DESC, e.id"))?;
+        let all = s.query_map([podcast_id], row_to_episode)?.collect::<Result<_, _>>()?;
         Ok(all)
     }
 
@@ -758,6 +792,40 @@ mod tests {
         l.unfollow_podcast(p.id).unwrap();
         assert!(l.podcasts().unwrap().is_empty() && l.episodes(p.id).unwrap().is_empty() && l.books().unwrap().is_empty());
         assert_eq!(l.refresh_podcast(p.id).unwrap(), 0);
+    }
+
+    #[test]
+    fn played_episodes_keep_their_place_apart_from_the_books() {
+        let base = site(Arc::new(Mutex::new(rss(&(item(1) + &item(2))))));
+        let l = BookLibrary::open(":memory:".into()).unwrap();
+        let book = l.add_book("Dune".into(), None, "u:dune".into(), 100.0).unwrap();
+        l.save_position(book.id, 5.0, 100.0, 10).unwrap();
+        let p = l.follow_podcast(format!("{base}/feed")).unwrap();
+        let e = l.episodes(p.id).unwrap()[0].clone();
+        assert_eq!((e.book_id, e.position_secs, e.picture.as_deref()), (None, 0.0, Some("https://x.test/big.png")));
+        let played = l.book_of_episode(e.id).unwrap().unwrap();
+        assert_eq!((played.title.as_str(), played.author.as_deref()), ("Episode 2", Some("Harbor & Fog")));
+        assert_eq!(l.book_of_episode(e.id).unwrap().unwrap().id, played.id);
+        l.save_position(played.id, 40.0, 60.0, 20).unwrap();
+
+        // It's the last thing played, and shows nowhere among the books.
+        assert_eq!(l.last_book().unwrap().unwrap().id, played.id);
+        assert_eq!(l.books().unwrap().len(), 1);
+        assert_eq!(l.books_without_look().unwrap().len(), 1);
+        assert_eq!(l.next_book(played.id, crate::shelves::SortBy::Title, true).unwrap(), None);
+        let now = l.episode_of_book(played.id).unwrap().unwrap();
+        assert_eq!((now.id, now.position_secs, now.duration_secs, now.finished), (e.id, 40.0, 60.0, false));
+        assert_eq!(l.episode_of_book(book.id).unwrap(), None);
+
+        // Finishing it isn't finishing a book.
+        l.save_position(played.id, 60.0, 60.0, 30).unwrap();
+        assert!(l.episodes(p.id).unwrap()[0].finished);
+        assert_eq!(l.finished_between(0, i64::MAX).unwrap(), 0);
+        assert_eq!(l.last_book().unwrap().unwrap().id, book.id);
+
+        assert_eq!(l.unfollow_podcast(p.id).unwrap(), [played.id]);
+        assert_eq!((l.book(played.id).unwrap(), l.books().unwrap().len()), (None, 1));
+        assert_eq!(l.book_of_episode(e.id).unwrap(), None);
     }
 
     #[test]

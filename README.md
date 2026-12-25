@@ -24,7 +24,7 @@ Talewind shows up in Android Auto by itself once it's installed from Google Play
 ## Roadmap
 1. Local player: import (files, linked folders that pick up new books, cloud folders, files from other apps, multi-file books, video, PDFs that come with a book, its ebook that can follow the audio, chapters from .cue files), folders, your own order, chapters, bookmarks, listening history, sleep timer, speed, autoplay. In.
 2. Servers: Audiobookshelf, Jellyfin and Plex (browse by title, author and series, stream, two-way progress, Cloudflare Access, background downloads) are in.
-3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too.  Books can be linked to Hardcover. A Wear OS app controls the player on the phone.  Next: playing books on the watch itself.
+3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too.  Books can be linked to Hardcover.  Podcasts have a section of their own. A Wear OS app controls the player on the phone.  Next: playing books on the watch itself.
 4. Optional cloud sync (own backend).
 5. iPhone app on the same core.
 

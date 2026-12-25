@@ -46,6 +46,10 @@ class BookLoader(private val context: Context) {
     /** Throws [ServerException] or [NotReady]. Returns null if the book was removed. */
     suspend fun load(bookId: Long): LoadedBook? = withContext(Dispatchers.IO) {
         val book = lib.book(bookId) ?: return@withContext null
+        lib.episodeOfBook(bookId)?.let { e ->
+            e.picture?.let { context.talewind.podcasts.fetchCover(bookId, it) }
+            return@withContext ready(book, listOf(episodeItem(book, e)))
+        }
         val itemId = book.remoteItem
         when {
             itemId != null -> loadFromServer(book, itemId)
