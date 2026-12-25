@@ -30,10 +30,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -128,8 +131,11 @@ private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () ->
     LaunchedEffect(ui.blockedByCloudflare) { if (ui.blockedByCloudflare) showHeaders = true }
     val plex = ui.kind == ServerKind.PLEX
     val ready = !ui.busy && server.isNotBlank() && username.isNotBlank()
-    val submit = { servers.signIn(server, username.trim(), password, headers.toHeaders(), onSignedIn) }
-    val useCode = { servers.signInWithCode(server, headers.toHeaders(), onSignedIn) }
+    // The phone's password manager offers to save the password once the server has accepted it, and at no other time.
+    val autofill = LocalAutofillManager.current
+    DisposableEffect(autofill) { onDispose { autofill?.cancel() } }
+    val submit = { servers.signIn(server, username.trim(), password, headers.toHeaders()) { autofill?.commit(); onSignedIn() } }
+    val useCode = { autofill?.cancel(); servers.signInWithCode(server, headers.toHeaders(), onSignedIn) }
     Column(
         Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -166,10 +172,10 @@ private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () ->
                 label = { Text("Username") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username },
             )
             SecretField(
-                "Password", password, { password = it }, imeAction = ImeAction.Done,
+                "Password", password, { password = it }, Modifier.semantics { contentType = ContentType.Password }, imeAction = ImeAction.Done,
                 keyboardActions = KeyboardActions(onDone = { defaultKeyboardAction(ImeAction.Done); if (ready) submit() }),
             )
         }
