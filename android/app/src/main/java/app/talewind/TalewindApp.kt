@@ -70,6 +70,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
     var playing: (() -> Playing)? = null
 
     val widgets by lazy { Widgets(this) }
+    val watch by lazy { WatchLink(this) }
 
     /** Hands a press on the widget to the player, or false when it has no book. Set by the player service while it runs. */
     var widgetPressed: ((WidgetButton) -> Boolean)? = null
@@ -104,6 +105,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         ebooks = Ebooks(this)
         ebooks.cleanUp()
         widgets.follow()
+        watch.follow()
         logDownloads()
     }
 

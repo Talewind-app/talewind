@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Lets Talewind on a watch find this phone. The same as in WatchProtocol.kt. -->
+    <string-array name="android_wear_capabilities" translatable="false">
+        <item>talewind_phone</item>
+    </string-array>
+</resources>

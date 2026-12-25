@@ -5,4 +5,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "Talewind"
-include(":app", ":supporter")
+include(":app", ":supporter", ":wear")
