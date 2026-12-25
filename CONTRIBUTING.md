@@ -54,7 +54,7 @@ A few rules:
 
 ## Make a release
 This is for the maintainer.
-1. Raise `versionCode` and `versionName` in `android/app/build.gradle.kts`, and in `android/supporter/build.gradle.kts` if that app changed.  Merge that.
+1. Raise `talewindVersionCode` and `talewindVersionName` in `android/gradle.properties`, which the phone and watch apps share.  Talewind Supporter has its own in `android/supporter/build.gradle.kts`, for when that app changed.  Merge that.
 2. Tag it on `main` and push the tag:
    ```
    git tag v0.2.0
@@ -62,4 +62,18 @@ This is for the maintainer.
    ```
 3. GitHub tests and builds both apps.  They're at the bottom of the run's page under Actions.
 
-To build any branch without a release, use Actions > Android build > Run workflow.  These are still debug builds.  Signed ones are part of [issue 45](https://github.com/elric667/talewind/issues/45).
+To build any branch without a release, use Actions > Android build > Run workflow.  These are still debug builds.  Signed ones are made on a computer that has the key, as below.
+
+## Make the files for Google Play
+Only for whoever keeps the signing key.  The key and its password never go in the repository.
+
+1. Raise `talewindVersionCode`, because Google Play never takes a number twice.
+2. Point `talewindSigning` at a file outside the repository that has `storeFile`, `storePassword`, `keyAlias` and `keyPassword`.  Then, in `android/`, run:
+   ```
+   gradle :app:bundleRelease :wear:bundleRelease :supporter:bundleRelease -PtalewindSigning=/path/to/signing.properties
+   ```
+3. The `.aab` files are in each app's `build/outputs/bundle/release/`.
+
+**Talewind and Talewind Supporter have to reach people signed with the same key,** or Talewind won't see the Supporter app.  Google Play makes a new key for every app unless you tell it otherwise, so choose the key for both under App signing in the Play Console before anyone installs them.
+
+An app signed with this key can't update a test build, which has the debug key.  Testers uninstall the test build first, and lose its library and places.
