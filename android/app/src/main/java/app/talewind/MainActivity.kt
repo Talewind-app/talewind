@@ -97,10 +97,12 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         vm.play(book)
     }
     val pdf by app.pdfs.open.collectAsState()
+    val ebook by app.ebooks.open.collectAsState()
     OfferCrashReport { screen = Screen.Report }
     val toLibrary = { screen = Screen.Library }
     when {
         pdf != null -> pdf?.let { PdfScreen(it) }
+        ebook != null -> ebook?.let { EbookScreen(it, vm) }
         screen == Screen.Report -> BugReportScreen(onBack = { screen = Screen.Settings })
         showPlayer -> PlayerScreen(vm, snackbar)
         screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)

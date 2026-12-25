@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.*
@@ -62,7 +63,7 @@ private val filterNames = listOf(
 )
 
 /** What the library screen is asking about. */
-private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete, Genre, Hardcover, Pdfs, Cue, Skip }
+private enum class Ask { NewFolder, FolderForSelection, Move, Rename, Combine, Delete, Genre, Hardcover, Pdfs, Ebook, Cue, Skip }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -315,6 +316,7 @@ private fun SelectionBar(ui: LibraryUi, library: LibraryViewModel, onAsk: (Ask) 
                     // Servers give their books' chapters.
                     if (book != null && book.remoteItem == null) MenuItem("Chapters from a .cue file", Icons.AutoMirrored.Filled.List, onClick = then { onAsk(Ask.Cue) })
                     if (book != null) MenuItem("PDFs", Icons.Default.PictureAsPdf, onClick = then { onAsk(Ask.Pdfs) })
+                    if (book != null) MenuItem("Ebook", Icons.AutoMirrored.Filled.MenuBook, onClick = then { onAsk(Ask.Ebook) })
                     if (book != null && connected != null) MenuItem("Link to Hardcover", Icons.Default.Link, onClick = then { onAsk(Ask.Hardcover) })
                     MenuItem("Put in a new folder", Icons.Default.CreateNewFolder, onClick = then { onAsk(Ask.FolderForSelection) })
                     if (ui.books.size > 1 && ui.folders.isEmpty() && ui.selectedBooks.none { it.downloadable }) {
@@ -343,6 +345,7 @@ private fun Question(ask: Ask, ui: LibraryUi, library: LibraryViewModel, onDone:
         }
         Ask.Cue -> ui.selectedBooks.singleOrNull()?.let { CueDialog(it) { onDone(); library.clearSelection() } } ?: onDone()
         Ask.Pdfs -> ui.selectedBooks.singleOrNull()?.let { PdfDialog(it) { onDone(); library.clearSelection() } } ?: onDone()
+        Ask.Ebook -> ui.selectedBooks.singleOrNull()?.let { EbookDialog(it) { onDone(); library.clearSelection() } } ?: onDone()
         Ask.Hardcover -> ui.selectedBooks.singleOrNull()?.let { HardcoverLinkDialog(it) { onDone(); library.clearSelection() } } ?: onDone()
         Ask.Genre -> {
             val books = remember { ui.books.toList() }

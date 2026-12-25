@@ -165,6 +165,7 @@ impl BookLibrary {
         crate::sends::prepare(&conn)?;
         crate::skips::prepare(&conn)?;
         crate::cue::prepare(&conn)?;
+        crate::ebook::prepare(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 

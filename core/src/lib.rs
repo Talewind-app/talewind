@@ -9,6 +9,7 @@ pub mod hardcover;
 pub mod history;
 pub mod stats;
 pub mod cue;
+pub mod ebook;
 pub mod library;
 pub mod sends;
 pub mod skips;
