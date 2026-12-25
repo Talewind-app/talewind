@@ -21,6 +21,8 @@ mp4ameta = "0.13"
 id3 = "1"
 unicode-normalization = "0.1"
 regex-lite = "0.1"
+quick-xml = { version = "0.41", features = ["escape-html"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [[bin]]
 name = "uniffi-bindgen"
