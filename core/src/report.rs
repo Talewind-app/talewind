@@ -96,7 +96,8 @@ impl BookLibrary {
                 "SELECT title FROM books UNION SELECT author FROM books WHERE author IS NOT NULL
                  UNION SELECT name FROM folders UNION SELECT name FROM linked_folders
                  UNION SELECT title FROM book_files UNION SELECT name FROM book_pdfs UNION SELECT name FROM book_cues UNION SELECT name FROM book_ebooks
-                 UNION SELECT title FROM hardcover_links UNION SELECT author FROM hardcover_links WHERE author IS NOT NULL",
+                 UNION SELECT title FROM hardcover_links UNION SELECT author FROM hardcover_links WHERE author IS NOT NULL
+                 UNION SELECT title FROM podcasts UNION SELECT author FROM podcasts WHERE author IS NOT NULL UNION SELECT title FROM episodes",
             )?;
             let mut names = q.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
             names.retain(|n| n.trim().chars().count() >= SHORTEST_NAME);

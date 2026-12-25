@@ -392,7 +392,7 @@ fn read(zip: &mut ZipArchive<File>, path: &str) -> Result<Vec<u8>, EbookError> {
 }
 
 /// Real ebooks are full of small mistakes, which other readers let pass too.
-fn reader(text: &str) -> Reader<&[u8]> {
+pub(crate) fn reader(text: &str) -> Reader<&[u8]> {
     let mut r = Reader::from_str(text);
     let c = r.config_mut();
     c.check_end_names = false;
@@ -405,7 +405,7 @@ fn local(e: &BytesStart) -> String {
     String::from_utf8_lossy(e.local_name().as_ref()).into_owned()
 }
 
-fn attr(e: &BytesStart, name: &str) -> Option<String> {
+pub(crate) fn attr(e: &BytesStart, name: &str) -> Option<String> {
     let a = e.attributes().with_checks(false).flatten().find(|a| a.key.local_name().as_ref() == name.as_bytes())?;
     let raw = String::from_utf8_lossy(&a.value).into_owned();
     Some(quick_xml::escape::unescape_with(&raw, resolve_html5_entity).map(|v| v.into_owned()).unwrap_or(raw))
@@ -424,7 +424,7 @@ fn elements(text: &str, mut each: impl FnMut(&str, &BytesStart)) {
 }
 
 /// The text of an event, if it has any.
-fn words(event: &Event) -> Option<String> {
+pub(crate) fn words(event: &Event) -> Option<String> {
     match event {
         Event::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
         Event::CData(t) => Some(String::from_utf8_lossy(t).into_owned()),
@@ -439,7 +439,7 @@ fn words(event: &Event) -> Option<String> {
     }
 }
 
-fn squeezed(s: &str) -> String {
+pub(crate) fn squeezed(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
