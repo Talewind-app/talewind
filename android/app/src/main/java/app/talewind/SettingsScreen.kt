@@ -89,6 +89,7 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
 
             Heading("Player screen")
             Toggle("Show chapter progress", p.chapterContext, "The slider covers the chapter instead of the whole book.") { v -> settings.update { it.copy(chapterContext = v) } }
+            if (p.chapterContext) Toggle("Show the whole book too", p.bookBar, "A thin bar under the slider, with a gap between chapters.") { v -> settings.update { it.copy(bookBar = v) } }
             Toggle("Show time left", p.remainingTime) { v -> settings.update { it.copy(remainingTime = v) } }
             Toggle("Keep the screen on", p.keepScreenOn, "While the player fills the screen.") { v -> settings.update { it.copy(keepScreenOn = v) } }
             Toggle("Open the player at launch", p.openPlayerOnLaunch) { v -> settings.update { it.copy(openPlayerOnLaunch = v) } }
