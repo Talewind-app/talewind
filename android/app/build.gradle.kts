@@ -15,6 +15,7 @@ val commit = runCatching {
 android {
     namespace = "app.talewind"
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "app.talewind"
         minSdk = 26
@@ -27,6 +28,8 @@ android {
         buildConfigField("String", "REPORT_REPO", "\"${providers.gradleProperty("reportRepo").getOrElse("")}\"")
         buildConfigField("String", "COMMIT", "\"$commit\"")
     }
+    // Puts the function names of the Rust core in the bundle, so Play Console can show where it crashed.
+    buildTypes.getByName("release") { ndk { debugSymbolLevel = "SYMBOL_TABLE" } }
     signingConfigs {
         // Shared throwaway key, so any debug build can update another in place. Never use it for a release.
         getByName("debug") {
