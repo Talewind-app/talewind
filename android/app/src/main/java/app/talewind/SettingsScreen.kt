@@ -60,6 +60,7 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             Heading("Playback")
             Toggle("One speed for all books", p.globalSpeedOn, onChange = player::globalSpeedChanged)
             Toggle("Boost volume", p.boostVolume, "Doubles the volume. Take care of your hearing.") { v -> settings.update { it.copy(boostVolume = v) } }
+            Toggle("Play along with other sound", p.playAlong, "The book goes on beside music or rain sounds from another app. Calls still pause it.") { v -> settings.update { it.copy(playAlong = v) } }
             Toggle(
                 if (supporter) "Shorten silences" else "Shorten silences (supporters)", supporter && p.shortenSilences,
                 "Cuts long silences short at every speed. The words themselves don't get faster.",
