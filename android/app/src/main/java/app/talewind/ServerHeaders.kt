@@ -1,11 +1,13 @@
 package app.talewind
 
+import android.content.ClipboardManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,7 +16,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -41,7 +46,27 @@ class HeaderFields(id: String, secret: String, others: List<Pair<String, String>
         others.forEach { (name, value) -> if (name.isNotBlank() || value.isNotBlank()) add(ServerHeader(name, value)) }
     }
 
+    /** Fills in the headers from text with one "Name: value" on each line, and leaves other lines out. Returns how many it found. */
+    fun paste(text: String): Int {
+        val found = text.lines().mapNotNull { line ->
+            val (name, value) = HEADER_LINE.matchEntire(line.trim())?.destructured ?: return@mapNotNull null
+            // A web address isn't a header.
+            if (value.startsWith("//")) null else name to value
+        }
+        for ((name, value) in found) when {
+            name.equals(CLIENT_ID, ignoreCase = true) -> clientId = value
+            name.equals(CLIENT_SECRET, ignoreCase = true) -> clientSecret = value
+            else -> {
+                val i = others.indexOfFirst { it.first.trim().equals(name, ignoreCase = true) }
+                if (i >= 0) others[i] = name to value else others.add(name to value)
+            }
+        }
+        return found.size
+    }
+
     companion object {
+        private val HEADER_LINE = Regex("([A-Za-z0-9!#$%&'*+.^_`|~-]+)\\s*:\\s*(\\S.*)")
+
         /** Cloudflare's copy button puts the header's name in front of the value. */
         private fun bare(typed: String, name: String) = typed.trim().let {
             if (it.startsWith("$name:", ignoreCase = true)) it.substring(name.length + 1).trim() else it
@@ -63,7 +88,28 @@ fun rememberHeaderFields(headers: List<ServerHeader>): HeaderFields =
 
 @Composable
 fun HeaderForm(fields: HeaderFields) {
+    val context = LocalContext.current
+    var pasted by remember { mutableStateOf<Int?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Type the headers in, or copy them from a note with one on each line, like “Name: value”, and paste them all at once.", style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = {
+            val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
+            pasted = fields.paste(clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty())
+        }) {
+            Icon(Icons.Default.ContentPaste, contentDescription = null)
+            Text("Paste headers", Modifier.padding(start = 6.dp))
+        }
+        pasted?.let {
+            Text(
+                when (it) {
+                    0 -> "No headers found in what you copied. Each one needs its own line, like “Name: value”."
+                    1 -> "Filled in 1 header."
+                    else -> "Filled in $it headers."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         Text("Cloudflare Access", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
         Text(
             "For a server behind Cloudflare Access. Make a service token in Cloudflare Zero Trust, and allow it with a Service Auth policy.",
