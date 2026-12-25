@@ -83,7 +83,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         val ui by vm.ui.collectAsState()
         return SmallWindow(vm, ui)
     }
-    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message, app.opened.message)) {
+    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message, app.opened.message, app.podcasts.message)) {
         val message by source.collectAsState()
         LaunchedEffect(message) {
             message?.let {

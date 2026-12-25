@@ -1,6 +1,9 @@
 package app.talewind
 
+import android.net.Uri
 import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
@@ -37,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -45,9 +49,11 @@ import kotlinx.coroutines.withContext
 import uniffi.talewind_core.Episode
 import uniffi.talewind_core.Podcast
 import uniffi.talewind_core.PodcastException
+import uniffi.talewind_core.readPodcastList
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 
 /** Podcasts live apart from the books. An episode that's played gets a hidden place among them, so it plays like a book. */
@@ -57,6 +63,66 @@ class PodcastFeeds(private val app: TalewindApp) {
     /** The one whose notification was tapped. */
     val toOpen = MutableStateFlow<Long?>(null)
     private val oneCheck = Mutex()
+
+    /** How many of a list are done, while one is brought in. */
+    val bringingIn = MutableStateFlow<Pair<Int, Int>?>(null)
+    val message = MutableStateFlow<String?>(null)
+
+    /** Follows everything in a list from another app. Goes on when the screen closes. */
+    fun bringIn(file: Uri) = app.backgroundScope.launch {
+        val bytes = try {
+            app.contentResolver.openInputStream(file)?.use { it.readNBytesUpTo(MOST_BYTES) }
+        } catch (e: Exception) {
+            AppLog.w("Couldn't open a list of podcasts: ${e.javaClass.simpleName}")
+            null
+        }
+        val listed = bytes?.let(::readPodcastList).orEmpty()
+        if (listed.isEmpty()) {
+            message.value = "There are no podcasts in that file. Export an OPML file from your other app."
+            return@launch
+        }
+        val known = app.library.podcasts().map { it.url }.toSet()
+        val new = listed.filter { it.url !in known }
+        if (new.isEmpty()) {
+            message.value = "You already follow all of these."
+            return@launch
+        }
+        if (!bringingIn.compareAndSet(null, 0 to new.size)) return@launch
+        val failed = ConcurrentLinkedQueue<String>()
+        try {
+            val few = Semaphore(4)
+            kotlinx.coroutines.coroutineScope {
+                for (p in new) launch {
+                    few.withPermit {
+                        try {
+                            app.library.followPodcast(p.url)
+                        } catch (e: PodcastException) {
+                            AppLog.w("Couldn't follow a podcast from a list", e)
+                            failed += p.title
+                        }
+                    }
+                    bringingIn.update { it?.copy(first = it.first + 1) }
+                    app.libraryChanged()
+                }
+            }
+        } finally {
+            bringingIn.value = null
+            schedule()
+        }
+        val added = new.size - failed.size
+        message.value = "Following $added more ${if (added == 1) "podcast" else "podcasts"}." +
+            if (failed.isEmpty()) "" else " Couldn't reach ${failed.take(3).joinToString()}${if (failed.size > 3) " and ${failed.size - 3} more" else ""}."
+    }
+
+    fun saveList(file: Uri) = app.backgroundScope.launch {
+        message.value = try {
+            app.contentResolver.openOutputStream(file, "wt")!!.use { it.write(app.library.podcastList().toByteArray()) }
+            "Saved. A paid podcast's address works like a password, so take care who gets the file."
+        } catch (e: Exception) {
+            AppLog.w("Couldn't save the list of podcasts: ${e.javaClass.simpleName}")
+            "The list couldn't be saved there."
+        }
+    }
 
     /** Throws [PodcastException]. */
     suspend fun follow(address: String): Podcast = withContext(Dispatchers.IO) { app.library.followPodcast(address) }.also {
@@ -202,6 +268,11 @@ private fun PodcastList(podcasts: List<Podcast>?, vm: PlayerViewModel, snackbar:
     val checking by app.podcasts.checking.collectAsState()
     val playing by vm.ui.collectAsState()
     var adding by rememberSaveable { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    val bringingIn by app.podcasts.bringingIn.collectAsState()
+    // Of any type, as phones don't know OPML files.
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(app.podcasts::bringIn) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-opml")) { it?.let(app.podcasts::saveList) }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -209,6 +280,11 @@ private fun PodcastList(podcasts: List<Podcast>?, vm: PlayerViewModel, snackbar:
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     if (!podcasts.isNullOrEmpty()) IconButton(onClick = { scope.launch { app.podcasts.check() } }, enabled = !checking) { Icon(Icons.Default.Refresh, "Look for new episodes") }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More options") }
+                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Add a list from another app") }, onClick = { menu = false; pick.launch(arrayOf("*/*")) }, enabled = bringingIn == null)
+                        if (!podcasts.isNullOrEmpty()) DropdownMenuItem(text = { Text("Save your list") }, onClick = { menu = false; save.launch("talewind-podcasts.opml") })
+                    }
                 },
             )
         },
@@ -218,10 +294,15 @@ private fun PodcastList(podcasts: List<Podcast>?, vm: PlayerViewModel, snackbar:
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (checking && !podcasts.isNullOrEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            bringingIn?.let { (done, all) ->
+                LinearProgressIndicator(progress = { done.toFloat() / all }, modifier = Modifier.fillMaxWidth())
+                Text("Following podcasts from your list: $done of $all", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+            }
             if (podcasts?.isEmpty() == true) {
                 Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
                     Text("No podcasts yet", style = MaterialTheme.typography.titleMedium)
                     Text("Follow one with the address of its feed, or of its website.", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = bringingIn == null) { Text("Add a list from another app") }
                 }
             }
             LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {

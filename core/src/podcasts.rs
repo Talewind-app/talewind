@@ -339,7 +339,7 @@ fn fetch(agent: &Agent, url: &str, etag: Option<&str>, modified: Option<&str>) -
 }
 
 /// Podcast websites hand out addresses in several forms.
-fn tidy(address: &str) -> Result<String, PodcastError> {
+pub(crate) fn tidy(address: &str) -> Result<String, PodcastError> {
     let a = address.trim();
     let (scheme, rest) = match a.split_once("://") {
         Some((s, rest)) => (s.to_ascii_lowercase(), rest),
