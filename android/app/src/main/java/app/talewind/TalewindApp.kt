@@ -22,6 +22,9 @@ import uniffi.talewind_core.BookLibrary
 import uniffi.talewind_core.SleepTimer
 import java.io.IOException
 
+/** Where a book is, and how fast it really goes when that's known: shortened pauses don't always reach the chosen speed. */
+class Playing(val bookId: Long?, val positionSecs: Double, val realSpeed: Float?, val isPlaying: Boolean)
+
 class TalewindApp : Application(), SingletonImageLoader.Factory {
     lateinit var library: BookLibrary
         private set
@@ -34,6 +37,13 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         private set
     lateinit var linked: LinkedFolders
         private set
+    lateinit var opened: OpenedFiles
+        private set
+    lateinit var hardcover: Hardcover
+        private set
+    lateinit var pdfs: Pdfs
+        private set
+    val clips by lazy { Clips(this) }
 
     /** Android can ask for cloud folders before [onCreate] has run. */
     val clouds by lazy { CloudAccounts(this) }
@@ -45,8 +55,22 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
     /** The speed to play at: what was picked, within what's unlocked. The pick itself stays saved. */
     fun allowedSpeed(picked: Float) = if (supporter.value) picked else picked.coerceAtMost(Supporter.FREE_SPEED)
 
+    /** Keeps a speed the person picked: for this book, or for all of them. */
+    fun saveSpeed(bookId: Long?, speed: Float) {
+        if (settings.now.globalSpeedOn) settings.update { it.copy(globalSpeed = speed) }
+        else if (bookId != null) library.setSpeed(bookId, speed)
+    }
+
     /** The sleep timer. The player service counts it down, so it works with the screen closed. */
     val sleep = MutableStateFlow<SleepTimer>(SleepTimer.Off)
+
+    /** What's in the player right now. Set by the player service while it runs. */
+    var playing: (() -> Playing)? = null
+
+    val widgets by lazy { Widgets(this) }
+
+    /** Hands a press on the widget to the player, or false when it has no book. Set by the player service while it runs. */
+    var widgetPressed: ((WidgetButton) -> Boolean)? = null
 
     /** Takes a book out of the player, if it's in it. Set by the player service while it runs. */
     var unloadBook: ((Long) -> Unit)? = null
@@ -70,6 +94,12 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         settings = Settings(this)
         downloads = Downloads(this)
         linked = LinkedFolders(this)
+        opened = OpenedFiles(this)
+        opened.cleanUp()
+        hardcover = Hardcover(this)
+        pdfs = Pdfs(this)
+        pdfs.cleanUp()
+        widgets.follow()
         logDownloads()
     }
 

@@ -1,5 +1,6 @@
 package app.talewind
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -20,6 +21,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) OpenAudioActivity.handle(talewind, intent)
         setContent {
             val prefs by talewind.settings.prefs.collectAsState()
             val dark = when (prefs.theme) {
@@ -37,6 +39,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        OpenAudioActivity.handle(talewind, intent)
+    }
+
     override fun onResume() {
         super.onResume()
         // It may have been bought, or removed, while Talewind was in the background.
@@ -49,6 +56,8 @@ class MainActivity : ComponentActivity() {
         FreezeWatch.start()
         vm.syncWithServers()
         talewind.linked.check(asked = false)
+        Genres.look(talewind)
+        talewind.hardcover.tell()
     }
 
     override fun onStop() {
@@ -58,7 +67,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Library, Server, Settings, Report }
+private enum class Screen { Library, Server, Settings, Stats, Storage, Report }
 
 @Composable
 fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: ServerViewModel) {
@@ -66,7 +75,11 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     var screen by rememberSaveable { mutableStateOf(Screen.Library) }
     val showPlayer by vm.showPlayer.collectAsState()
     val app = LocalContext.current.talewind
-    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message)) {
+    if (inSmallWindow(vm)) {
+        val ui by vm.ui.collectAsState()
+        return SmallWindow(vm, ui)
+    }
+    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message, app.opened.message)) {
         val message by source.collectAsState()
         LaunchedEffect(message) {
             message?.let {
@@ -76,13 +89,24 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         }
     }
     AskForDownloadNotifications()
+    val opened by app.opened.toPlay.collectAsState()
+    LaunchedEffect(opened) {
+        val book = opened?.let(app.library::book) ?: return@LaunchedEffect
+        app.opened.toPlay.value = null
+        vm.showPlayer.value = true
+        vm.play(book)
+    }
+    val pdf by app.pdfs.open.collectAsState()
     OfferCrashReport { screen = Screen.Report }
     val toLibrary = { screen = Screen.Library }
     when {
+        pdf != null -> pdf?.let { PdfScreen(it) }
         screen == Screen.Report -> BugReportScreen(onBack = { screen = Screen.Settings })
         showPlayer -> PlayerScreen(vm, snackbar)
         screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
-        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onReport = { screen = Screen.Report })
+        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
+        screen == Screen.Storage -> StorageScreen(onBack = { screen = Screen.Settings })
+        screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
         else -> LibraryScreen(library, vm, snackbar, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
     }
 }

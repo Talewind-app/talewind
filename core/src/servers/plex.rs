@@ -193,6 +193,7 @@ fn albums(c: &ServerClient, library: &str, query: &str) -> Result<(Vec<ServerIte
                 title: text(&a["title"]).unwrap_or_else(|| "Untitled".into()),
                 author: text(&a["parentTitle"]),
                 duration_secs: 0.0,
+                series_number: None,
             })
         })
         .collect();
@@ -204,9 +205,27 @@ fn window(start: u64, size: u32) -> String {
 }
 
 pub(super) fn items(c: &ServerClient, library: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    listed(c, library, "", page, limit)
+}
+
+fn listed(c: &ServerClient, library: &str, filter: &str, page: u32, limit: u32) -> Result<ServerPage> {
     let start = page as u64 * limit as u64;
-    let (items, total) = albums(c, library, &format!("sort=titleSort&{}", window(start, limit)))?;
+    let (items, total) = albums(c, library, &format!("sort=titleSort&{filter}{}", window(start, limit)))?;
     Ok(ServerPage { items, has_more: start + (limit as u64) < total })
+}
+
+/// In a library of audiobooks the artists are the authors.
+pub(super) fn authors(c: &ServerClient, library: &str, page: u32, limit: u32) -> Result<ServerGroupPage> {
+    let start = page as u64 * limit as u64;
+    let v = c.get(&format!("/library/sections/{}/all?type=8&sort=titleSort&{}", encode(library), window(start, limit)))?;
+    let m = &v["MediaContainer"];
+    let list = m["Metadata"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let groups = list.iter().filter_map(|a| Some(ServerGroup { id: text(&a["ratingKey"])?, name: text(&a["title"])?, books: None })).collect();
+    Ok(ServerGroupPage { groups, has_more: start + (limit as u64) < m["totalSize"].as_u64().unwrap_or(0) })
+}
+
+pub(super) fn author_items(c: &ServerClient, library: &str, author: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    listed(c, library, &format!("artist.id={}&", encode(author)), page, limit)
 }
 
 /// Books whose title or author matches, titles first.
@@ -250,6 +269,12 @@ fn load(c: &ServerClient, item_id: &str, timeout: Duration) -> Result<Vec<Track>
     }
     c.plex_tracks.lock().unwrap().insert(item_id.to_owned(), tracks.clone());
     Ok(tracks)
+}
+
+pub(super) fn genres(c: &ServerClient, item_id: &str) -> Result<Vec<String>> {
+    let v = c.get(&format!("/library/metadata/{}", key_on(c, item_id)?))?;
+    let album = &v["MediaContainer"]["Metadata"][0];
+    Ok([&album["Genre"], &album["Style"]].iter().filter_map(|l| l.as_array()).flatten().filter_map(|g| text(&g["tag"])).collect())
 }
 
 pub(super) fn tracks(c: &ServerClient, item_id: &str) -> Result<Vec<ServerTrack>> {

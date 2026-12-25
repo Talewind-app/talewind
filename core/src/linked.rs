@@ -79,7 +79,9 @@ fn write_files(c: &Connection, book_id: i64, files: &[AudioFile]) -> rusqlite::R
         _ if known => chapters_of_files(files),
         _ => Vec::new(),
     };
-    write_chapters(c, book_id, &chapters)
+    write_chapters(c, book_id, &chapters)?;
+    crate::cue::apply(c, book_id)?;
+    Ok(())
 }
 
 fn total(files: &[AudioFile]) -> f64 {
@@ -112,6 +114,13 @@ impl BookLibrary {
         let mut s = c.prepare("SELECT uri, folder_id FROM linked_seen WHERE link_id = ?1")?;
         let rows = s.query_map([link], |r| Ok(SeenEntry { uri: r.get(0)?, folder_id: r.get(1)? }))?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// The library folder made for a folder found in a linked one.
+    pub fn seen_folder(&self, link: i64, uri: String) -> Result<Option<i64>, LibraryError> {
+        let c = self.conn();
+        let found: Option<Option<i64>> = c.query_row("SELECT folder_id FROM linked_seen WHERE link_id = ?1 AND uri = ?2", params![link, uri], |r| r.get(0)).optional()?;
+        Ok(found.flatten())
     }
 
     /// Addresses of every file in the library, however it got there.

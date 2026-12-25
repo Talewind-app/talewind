@@ -19,12 +19,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.talewind_core.AudioFile
+import uniffi.talewind_core.Folder
 import uniffi.talewind_core.LinkedFolder
+import uniffi.talewind_core.NamedFile
 import uniffi.talewind_core.SeenEntry
 import uniffi.talewind_core.isOneBook
 import uniffi.talewind_core.isOneBookByName
 import uniffi.talewind_core.playOrder
 import java.io.IOException
+
+/** The library folder that holds what was found in a linked folder. */
+data class LinkedShelf(val folder: Folder, val cloud: Boolean)
 
 /**
  * Folders that Talewind keeps checking for new books. They come from Android's folder picker, so they
@@ -83,6 +88,13 @@ class LinkedFolders(private val app: TalewindApp) {
             checkAll(listOf(link), asked = true)
         }
     }
+
+    /** The library folders made for linked folders. The library screen keeps them in a menu of their own. */
+    fun shelves(): List<LinkedShelf> = lib.linkedFolders().mapNotNull { link ->
+        val tree = Uri.parse(link.uri)
+        val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)).toString()
+        lib.seenFolder(link.id, top)?.let(lib::folder)?.let { LinkedShelf(it, link.cloud) }
+    }.distinctBy { it.folder.id }
 
     /** Ends the check that's going on. The books it found stay. */
     fun stop() {
@@ -167,9 +179,10 @@ class LinkedFolders(private val app: TalewindApp) {
         _progress.value = null
         _folders.value = lib.linkedFolders()
         if (found > 0 || asked) app.libraryChanged()
+        if (found > 0) Genres.look(app)
         if (stopped) {
             message.value = "Stopped. “Check for new books” in the settings finds the rest."
-        } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else if (found == 1) "Added 1 book." else "Added $found books."
+        } else if (asked) message.value = problem ?: if (found == 0) "No new books found." else (if (found == 1) "Added 1 book." else "Added $found books.") + if (shelves().isNotEmpty()) " Find them under “Folders”." else ""
     }
 
     /** The player belongs to the main thread. */
@@ -213,6 +226,14 @@ class LinkedFolders(private val app: TalewindApp) {
                 }
                 addBooks(dir, audio, image, around, if (folders.isEmpty()) null else place, place)
                 lib.markSeen(link.id, audio.map { SeenEntry(it.uri.toString(), null) })
+            }
+            if (audio.isNotEmpty()) {
+                val pdfs = children.filter { it.mime == "application/pdf" || it.name.endsWith(".pdf", ignoreCase = true) }
+                if (pdfs.isNotEmpty()) lib.notePdfsBeside(audio.map { it.named() }, pdfs.map { it.named() })
+            }
+            val cues = children.filter { it.name.endsWith(".cue", ignoreCase = true) }
+            if (audio.isNotEmpty() && cues.isNotEmpty() && lib.hasNewCues(cues.map { it.uri.toString() })) {
+                lib.noteCuesBeside(audio.map { it.named() }, cues.mapNotNull { readCue(app, it.uri, it.name) })
             }
             // Most of the time goes into waiting for answers, so a few folders are asked for together.
             for (some in folders.chunked(AT_ONCE)) {
@@ -313,6 +334,7 @@ class LinkedFolders(private val app: TalewindApp) {
     }
 
     private class Doc(val uri: Uri, val id: String, val name: String, val mime: String) {
+        fun named() = NamedFile(uri.toString(), name)
         fun unread() = AudioFile(uri.toString(), name.substringBeforeLast('.'), 0.0, emptyList())
     }
 

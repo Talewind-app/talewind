@@ -95,7 +95,8 @@ impl BookLibrary {
             let mut q = c.prepare(
                 "SELECT title FROM books UNION SELECT author FROM books WHERE author IS NOT NULL
                  UNION SELECT name FROM folders UNION SELECT name FROM linked_folders
-                 UNION SELECT title FROM book_files",
+                 UNION SELECT title FROM book_files UNION SELECT name FROM book_pdfs UNION SELECT name FROM book_cues
+                 UNION SELECT title FROM hardcover_links UNION SELECT author FROM hardcover_links WHERE author IS NOT NULL",
             )?;
             let mut names = q.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
             names.retain(|n| n.trim().chars().count() >= SHORTEST_NAME);
@@ -174,6 +175,23 @@ mod tests {
         assert_eq!(
             l.scrub("Downloading Dune Messiah, “Dune” by Frank Herbert in Çocuklar. It failed. Dunes stay.".into(), vec![]).unwrap(),
             "Downloading [name], “[name]” by [name] in [name]. It failed. Dunes stay."
+        );
+    }
+
+    #[test]
+    fn hides_names_from_pdfs_cue_files_and_hardcover() {
+        let l = BookLibrary::open(":memory:".into()).unwrap();
+        let id = l.add_book("Dune".into(), None, "content:a".into(), 5.0).unwrap().id;
+        l.conn()
+            .execute_batch(&format!(
+                "INSERT INTO book_pdfs (book_id, uri, name) VALUES ({id}, 'u', 'Family maps.pdf');
+                 INSERT INTO book_cues (book_id, name, marks, kind) VALUES ({id}, 'Disc one.cue', '[]', 1);
+                 INSERT INTO hardcover_links (book_id, hardcover_id, title, author) VALUES ({id}, 1, 'Arrakis Rising', 'Jane Roe');"
+            ))
+            .unwrap();
+        assert_eq!(
+            l.scrub("Family maps.pdf, Disc one.cue, Arrakis Rising by Jane Roe".into(), vec![]).unwrap(),
+            "[name], [name], [name] by [name]"
         );
     }
 }

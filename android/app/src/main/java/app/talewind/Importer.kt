@@ -2,6 +2,7 @@ package app.talewind
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -11,6 +12,7 @@ import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerTrack
 import uniffi.talewind_core.playOrder
 import uniffi.talewind_core.readChapters
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /** Adds audio files to the library, keeping read access to them across restarts. Slow: run it off the main thread. */
@@ -18,7 +20,7 @@ object Importer {
     class Tags(val title: String?, val author: String?, val album: String?, val durationSecs: Double, val cover: ByteArray?)
 
     /** What the file picker offers. Phones that don't know .m4b call it a plain file. */
-    val PICKABLE = arrayOf("audio/*", "video/mp4", "application/octet-stream")
+    val PICKABLE = arrayOf("audio/*", "video/*", "application/octet-stream")
 
     fun importFiles(context: Context, picked: List<Uri>, folder: Long?, onProgress: (Int) -> Unit): Int {
         val uris = picked.filter { isAudio(displayName(context, it), context.contentResolver.getType(it).orEmpty()) }
@@ -51,6 +53,7 @@ object Importer {
         val tags = local.map { readTags(context, it) }
         val read = audioFiles(context, local.mapIndexed { i, uri -> uri to files[i].title + "." }, tags).mapIndexed { i, f -> f.copy(uri = files[i].uri) }
         lib.setCloudDetails(book.id, tags[0].title, tags[0].author, read)
+        Genres.ofFile(context.talewind, local.first())?.let { lib.noteGenre(book.id, it) }
         if (!Covers.has(context, book.id)) tags.firstNotNullOfOrNull { it.cover }?.let { Covers.save(context, book.id, it) }
         var start = 0.0
         return read.map { f -> ServerTrack(f.uri, start, f.durationSecs).also { start += f.durationSecs } }
@@ -93,7 +96,7 @@ object Importer {
                 author = tag(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: tag(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
                 album = tag(MediaMetadataRetriever.METADATA_KEY_ALBUM),
                 durationSecs = (tag(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0,
-                cover = r.embeddedPicture,
+                cover = r.embeddedPicture ?: stillOf(r),
             )
         } catch (e: Exception) {
             Tags(null, null, null, 0.0, null)
@@ -102,8 +105,17 @@ object Importer {
         }
     }
 
+    /** A moment from a video, a little way in as many start black. */
+    private fun stillOf(r: MediaMetadataRetriever): ByteArray? {
+        if (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) != "yes") return null
+        val ms = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+        val frame = r.getFrameAtTime(ms * 1000 / 10) ?: return null
+        return ByteArrayOutputStream().also { frame.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    }
+
+    /** Or video, which plays too. */
     fun isAudio(name: String, mime: String) = mime.startsWith("audio/") ||
-        name.substringAfterLast('.', "").lowercase() in setOf("m4b", "m4a", "mp3", "ogg", "opus", "flac", "aac", "wav", "mp4")
+        name.substringAfterLast('.', "").lowercase() in setOf("m4b", "m4a", "mp3", "ogg", "opus", "flac", "aac", "wav", "mp4", "m4v", "mov", "mkv", "webm")
 
     fun displayName(context: Context, uri: Uri): String =
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {

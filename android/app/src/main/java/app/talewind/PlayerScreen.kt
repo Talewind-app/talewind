@@ -1,7 +1,9 @@
 package app.talewind
 
+import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,10 +36,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
+import uniffi.talewind_core.ListeningSession
 import uniffi.talewind_core.SleepTimer
+import uniffi.talewind_core.chapterAt
 import kotlin.math.roundToInt
 
-private enum class Panel { Chapters, Bookmarks, Speed, Sleep }
+private enum class Panel { Chapters, Bookmarks, History, Speed, Sleep, Clip }
 
 /** The small player at the bottom of the other screens. Tapping it opens the full one. */
 @Composable
@@ -69,7 +74,7 @@ fun PlayerBar(vm: PlayerViewModel, ui: PlayerUi) {
 
 /** A ring around it means the book is starting. Pressing it then calls that off. */
 @Composable
-private fun PlayPauseIcon(ui: PlayerUi, size: Dp) {
+fun PlayPauseIcon(ui: PlayerUi, size: Dp) {
     Box(contentAlignment = Alignment.Center) {
         Icon(
             if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -88,6 +93,11 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
     val book = ui.book ?: return
     var panel by remember { mutableStateOf<Panel?>(null) }
     var noteFor by remember { mutableStateOf<Bookmark?>(null) }
+    var clipFrom by remember { mutableDoubleStateOf(0.0) }
+    val video = ui.videoAspect?.takeIf { prefs.showVideo }
+    val fullScreen by vm.fullScreen.collectAsState()
+    if (video != null) SmallWindowOnLeaving(prefs.smallWindow && ui.isPlaying, video)
+    if (video != null && fullScreen) return FullScreenVideo(vm, ui, prefs, video)
     val close = { vm.showPlayer.value = false }
     BackHandler(onBack = close)
     val view = LocalView.current
@@ -101,6 +111,8 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
                 title = {},
                 navigationIcon = { IconButton(onClick = close) { Icon(Icons.Default.KeyboardArrowDown, "Close player") } },
                 actions = {
+                    PdfButton(book)
+                    IconButton(onClick = { panel = Panel.History }) { Icon(Icons.Default.History, "Listening history") }
                     IconButton(onClick = { noteFor = vm.addBookmark() }) { Icon(Icons.Default.BookmarkAdd, "Add bookmark") }
                     IconButton(onClick = { panel = Panel.Bookmarks }) { Icon(Icons.Default.Bookmarks, "Bookmarks") }
                 },
@@ -111,12 +123,12 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
         BoxWithConstraints(Modifier.padding(pad).fillMaxSize().padding(horizontal = 24.dp)) {
             if (maxWidth > maxHeight) {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Artwork(ui, Modifier.weight(1f).fillMaxHeight())
+                    Artwork(vm, ui, video, Modifier.weight(1f).fillMaxHeight())
                     Column(Modifier.weight(1.2f).verticalScroll(rememberScrollState())) { Details(vm, ui, prefs, onPanel = { panel = it }) }
                 }
             } else {
                 Column {
-                    Artwork(ui, Modifier.weight(1f).fillMaxWidth())
+                    Artwork(vm, ui, video, Modifier.weight(1f).fillMaxWidth())
                     Details(vm, ui, prefs, onPanel = { panel = it })
                 }
             }
@@ -126,9 +138,11 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
         ModalBottomSheet(onDismissRequest = { panel = null }) {
             when (p) {
                 Panel.Chapters -> ChapterList(vm, ui, onDone = { panel = null })
-                Panel.Bookmarks -> BookmarkList(vm, onJump = { vm.jumpTo(it); panel = null }, onEdit = { panel = null; noteFor = it })
+                Panel.Bookmarks -> BookmarkList(vm, onJump = { vm.jumpTo(it); panel = null }, onEdit = { panel = null; noteFor = it }, onClip = { clipFrom = it; panel = Panel.Clip })
+                Panel.History -> HistoryList(vm, ui, onJump = { vm.jumpTo(it); panel = null })
                 Panel.Speed -> SpeedPanel(vm, ui)
                 Panel.Sleep -> SleepPanel(vm, ui, onDone = { panel = null })
+                Panel.Clip -> ui.book?.let { ClipPanel(it, ui.durationSecs, clipFrom, onListen = vm::pause, onDone = { panel = null }) }
             }
         }
     }
@@ -141,9 +155,9 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
 }
 
 @Composable
-private fun Artwork(ui: PlayerUi, modifier: Modifier) {
+private fun Artwork(vm: PlayerViewModel, ui: PlayerUi, video: Float?, modifier: Modifier) {
     Box(modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-        ui.book?.let { Cover(it, Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp))) }
+        if (video != null) VideoArtwork(vm, ui, video) else ui.book?.let { Cover(it, Modifier.aspectRatio(1f).clip(RoundedCornerShape(16.dp))) }
     }
 }
 
@@ -187,7 +201,7 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
 
 /** The slider and times, over the chapter or the whole book as the person chose. */
 @Composable
-private fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs) {
+fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onMove: () -> Unit = {}) {
     val chapter = ui.chapter?.let(ui.chapters::getOrNull)?.takeIf { prefs.chapterContext && it.duration > 0 }
     val start = chapter?.start ?: 0.0
     val length = (chapter?.duration ?: ui.durationSecs).coerceAtLeast(1.0)
@@ -196,7 +210,7 @@ private fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs) {
     val at = held?.toDouble() ?: (ui.positionSecs - start).coerceIn(0.0, length)
     Slider(
         value = at.toFloat(),
-        onValueChange = { held = it },
+        onValueChange = { held = it; onMove() },
         onValueChangeFinished = { held?.let { vm.jumpTo(start + it.toDouble().coerceAtMost(length - 0.05)) }; held = null },
         valueRange = 0f..length.toFloat(),
         modifier = Modifier.semantics {
@@ -207,18 +221,18 @@ private fun Timeline(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs) {
     Row(Modifier.fillMaxWidth()) {
         Text(clock(at), style = MaterialTheme.typography.bodySmall)
         val middle = if (chapter != null) {
-            "Chapter ${ui.chapter + 1} of ${ui.chapters.size} · ${duration((ui.durationSecs - ui.positionSecs) / ui.speed)} left"
+            "Chapter ${ui.chapter + 1} of ${ui.chapters.size} · ${duration((ui.durationSecs - ui.positionSecs) / ui.realSpeed)} left"
         } else {
             "${(100 * at / length).toInt()}%"
         }
         Text(middle, Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
-        Text(if (prefs.remainingTime) "-${clock((length - at) / ui.speed)}" else clock(length), style = MaterialTheme.typography.bodySmall)
+        Text(if (prefs.remainingTime) "-${clock((length - at) / ui.realSpeed)}" else clock(length), style = MaterialTheme.typography.bodySmall)
     }
 }
 
 /** Skips by the person's own interval, which the icon shows. */
 @Composable
-private fun SkipButton(forward: Boolean, onClick: () -> Unit, big: Boolean = false) {
+fun SkipButton(forward: Boolean, onClick: () -> Unit, big: Boolean = false) {
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     val secs = if (forward) prefs.skipForwardSecs else prefs.skipBackSecs
     val icon = when (secs) {
@@ -256,23 +270,25 @@ private fun ChapterList(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
 }
 
 @Composable
-private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: (Bookmark) -> Unit) {
+private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: (Bookmark) -> Unit, onClip: (Double) -> Unit) {
     var marks by remember { mutableStateOf(vm.bookmarks()) }
     PanelTitle("Bookmarks")
+    // Whoever wants to share something has just heard it.
+    TextButton(onClick = { onClip(vm.ui.value.positionSecs - CLIP_SECS) }, Modifier.padding(horizontal = 4.dp)) {
+        Icon(Icons.Default.Share, null, Modifier.padding(end = 8.dp))
+        Text("Share a clip of what you just heard")
+    }
     if (marks.isEmpty()) Text("No bookmarks in this book yet.", Modifier.padding(16.dp).padding(bottom = 24.dp))
     LazyColumn {
         items(marks, key = { it.id }) { b ->
-            val automatic = when (b.kind) {
-                BookmarkKind.USER -> null
-                BookmarkKind.SKIP -> "Before your last jump"
-                BookmarkKind.SLEEP -> "When the sleep timer was set"
-            }
+            val automatic = b.kind.madeBy
             ListItem(
                 modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(b.timeSecs) },
                 headlineContent = { Text(clock(b.timeSecs)) },
                 supportingContent = (b.note ?: automatic)?.let { { Text(it) } },
                 trailingContent = {
                     Row {
+                        IconButton(onClick = { onClip(b.timeSecs) }) { Icon(Icons.Default.Share, "Share a clip from ${clock(b.timeSecs)}") }
                         if (automatic == null) IconButton(onClick = { onEdit(b) }) { Icon(Icons.Default.Edit, "Edit note") }
                         IconButton(onClick = { vm.deleteBookmark(b); marks = vm.bookmarks() }) { Icon(Icons.Default.Delete, "Delete bookmark") }
                     }
@@ -281,6 +297,45 @@ private fun BookmarkList(vm: PlayerViewModel, onJump: (Double) -> Unit, onEdit: 
         }
     }
 }
+
+/** When this book was played, newest first. A sitting opens to places about five minutes apart, to find the last one still remembered. */
+@Composable
+private fun HistoryList(vm: PlayerViewModel, ui: PlayerUi, onJump: (Double) -> Unit) {
+    val sittings = remember { vm.history() }
+    // Sittings never share a start, so that's what tells them apart.
+    var open by rememberSaveable { mutableStateOf(sittings.firstOrNull()?.startedAt) }
+    PanelTitle("Listening history")
+    if (sittings.isEmpty()) Text("Nothing yet. Once you've listened to this book for a while, you can come back here to a place from before.", Modifier.padding(16.dp).padding(bottom = 24.dp))
+    LazyColumn {
+        sittings.forEach { s ->
+            val isOpen = open == s.startedAt
+            item(key = s.startedAt) {
+                val context = LocalContext.current
+                ListItem(
+                    modifier = Modifier.clickable(onClickLabel = if (isOpen) "Hide places" else "Show places") { open = if (isOpen) null else s.startedAt },
+                    headlineContent = { Text(DateUtils.formatDateRange(context, s.startedAt * 1000, s.marks.last().at * 1000, WHEN)) },
+                    supportingContent = { Text("${clock(s.marks.first().positionSecs)} to ${clock(s.marks.last().positionSecs)}") },
+                    trailingContent = { Icon(if (isOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null) },
+                )
+            }
+            if (isOpen) {
+                items(s.marks, key = { "${s.startedAt} ${it.at}" }) { m ->
+                    val context = LocalContext.current
+                    ListItem(
+                        modifier = Modifier.clickable(onClickLabel = "Play from here") { onJump(m.positionSecs) },
+                        leadingContent = { Spacer(Modifier.size(8.dp)) },
+                        headlineContent = { Text(DateUtils.formatDateTime(context, m.at * 1000, DateUtils.FORMAT_SHOW_TIME)) },
+                        supportingContent = chapterAt(ui.chapters, m.positionSecs)?.let { { Text(chapterName(ui, it.toInt()), maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+                        trailingContent = { Text(clock(m.positionSecs)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val ListeningSession.startedAt get() = marks.first().at
+private const val WHEN = DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -309,14 +364,27 @@ private fun SpeedPanel(vm: PlayerViewModel, ui: PlayerUi) {
     if (showSupporter) SupporterDialog(onDismiss = { showSupporter = false })
 }
 
+private const val MOST_SLEEP_CHAPTERS = 10
+
 @Composable
 private fun SleepPanel(vm: PlayerViewModel, ui: PlayerUi, onDone: () -> Unit) {
     var custom by remember { mutableStateOf("") }
     fun pick(choice: Int?) { vm.setSleep(choice); onDone() }
     PanelTitle(sleepLabel(ui.sleep))
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).padding(bottom = 24.dp).imePadding()) {
+        if (ui.sleep is SleepTimer.Countdown) {
+            TextButton(onClick = { vm.startSleepOver(); onDone() }) { Text("Start over") }
+            TextButton(onClick = { vm.addSleep(5); onDone() }) { Text("Add 5 minutes") }
+        }
         if (ui.sleep != SleepTimer.Off) TextButton(onClick = { pick(null) }) { Text("Turn off") }
         TextButton(onClick = { pick(Prefs.END_OF_CHAPTER) }) { Text(if (ui.chapters.size > 1) "End of chapter" else "End of book") }
+        val several = 2..minOf(ui.chapters.size - (ui.chapter ?: 0), MOST_SLEEP_CHAPTERS)
+        if (!several.isEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Text("After", style = MaterialTheme.typography.labelLarge)
+                several.forEach { n -> FilterChip(selected = ui.sleep == SleepTimer.EndOfChapters(n.toUInt()), onClick = { pick(Prefs.END_OF_CHAPTER * n) }, label = { Text("$n chapters") }) }
+            }
+        }
         listOf(5, 10, 15, 30, 45, 60).forEach { m -> TextButton(onClick = { pick(m) }) { Text(if (m == 60) "1 hour" else "$m minutes") } }
         Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -336,17 +404,24 @@ private fun PanelTitle(text: String) = Text(text, Modifier.padding(horizontal = 
 
 private fun chapterName(ui: PlayerUi, index: Int) = ui.chapters.getOrNull(index)?.title?.ifBlank { null } ?: "Chapter ${index + 1}"
 
-private fun speedText(s: Float) = "%.2f".format(s).trimEnd('0').trimEnd('.', ',') + "×"
+/** What made an automatic bookmark; null for the person's own. */
+val BookmarkKind.madeBy get() = when (this) {
+    BookmarkKind.USER -> null
+    BookmarkKind.SKIP -> "Before your last jump"
+    BookmarkKind.SLEEP -> "When the sleep timer was last set"
+}
+
+fun speedText(s: Float) = "%.2f".format(s).trimEnd('0').trimEnd('.', ',') + "×"
 
 private fun sleepText(s: SleepTimer) = when (s) {
     is SleepTimer.Countdown -> clock(s.remainingSecs.toDouble())
-    SleepTimer.EndOfChapter -> "Chapter"
+    is SleepTimer.EndOfChapters -> if (s.count > 1u) "${s.count} chapters" else "Chapter"
     SleepTimer.Off -> null
 }
 
 private fun sleepLabel(s: SleepTimer) = when (s) {
     is SleepTimer.Countdown -> "Sleep timer, ${s.remainingSecs.toInt() / 60 + 1} minutes left"
-    SleepTimer.EndOfChapter -> "Sleep timer, end of chapter"
+    is SleepTimer.EndOfChapters -> if (s.count > 1u) "Sleep timer, after ${s.count} chapters" else "Sleep timer, end of chapter"
     SleepTimer.Off -> "Sleep timer"
 }
 

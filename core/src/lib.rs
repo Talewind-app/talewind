@@ -4,12 +4,19 @@ uniffi::setup_scaffolding!();
 
 pub mod chapters;
 pub mod cloud;
+pub mod goals;
+pub mod hardcover;
+pub mod history;
+pub mod stats;
+pub mod cue;
 pub mod library;
+pub mod pdfs;
 pub mod linked;
 pub mod report;
 pub mod servers;
 pub mod shelves;
 pub mod sleep_timer;
+pub mod stretch;
 
 /// A chapter within a book, in seconds.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

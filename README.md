@@ -5,9 +5,9 @@ A local-first audiobook player for Android, with a shared Rust core so an iPhone
 Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer) by Tortuga Power and its contributors, and is licensed under the GNU GPL v3 (see `LICENSE`).
 
 ## Layout
-- `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
+- `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clear speech above 2×, shorter pauses, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
 - `android/`: Kotlin + Jetpack Compose app, Media3 ExoPlayer for playback.
-- `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, colors, app icons) in Talewind.
+- `android/supporter/`: Talewind Supporter, a small paid app. Having it installed unlocks the extras (speeds above 2×, shorter silences, colors, app icons) in Talewind.
 
 ## Cloud storage
 Library menu + > *Add a cloud folder* opens Android's own folder picker, so any app that shares its folders there works, such as pCloud's. Install the app, sign in to it, and it's in the picker's menu. iCloud has no Android app. [Round Sync](https://roundsync.com) (free) connects to many other services and shares them too. Cloud books download when played.
@@ -17,10 +17,13 @@ Dropbox's own app doesn't share folders, so Talewind signs in to Dropbox itself 
 ## Bug reports
 Settings > *Report a problem* collects the version, the phone, the state of downloads and syncing, the last crash or freeze, and the app's log. `core/src/report.rs` takes out sign-ins, addresses, e-mail addresses and book names, and the person can read the result before sending it. Reports become issues in the public GitHub repository in `reportRepo` in `android/gradle.properties`: the app opens a new issue and copies the report, which the person pastes there. While that's empty, the share menu opens instead. New log lines go through `AppLog` and name books by number.
 
+## Android Auto
+Talewind shows up in Android Auto by itself once it's installed from Google Play. A build from anywhere else is hidden until you allow it: in Android Auto's settings on the phone, tap *Version* ten times, open *Developer settings* from the menu, and turn on *Unknown sources*.
+
 ## Roadmap
-1. Local player: import (files, linked folders that pick up new books, cloud folders, multi-file books), folders, chapters, bookmarks, sleep timer, speed, autoplay. In.
-2. Servers: Audiobookshelf, Jellyfin and Plex (browse, stream, two-way progress, Cloudflare Access), background downloads) are in.
-3. Manual ordering, shake to resume, listening stats, widgets, Android Auto, Wear OS.
+1. Local player: import (files, linked folders that pick up new books, cloud folders, files from other apps, multi-file books, video, PDFs that come with a book, chapters from .cue files), folders, your own order, chapters, bookmarks, listening history, sleep timer, speed, autoplay. In.
+2. Servers: Audiobookshelf, Jellyfin and Plex (browse by title, author and series, stream, two-way progress, Cloudflare Access, background downloads) are in.
+3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too.  Books can be linked to Hardcover. Next: shake to resume, Wear OS.
 4. Optional cloud sync (own backend).
 5. iPhone app on the same core.
 

@@ -148,7 +148,7 @@ class BugReport(private val app: TalewindApp) {
             val hosts = (s.otherUrls + s.serverUrl).mapNotNull { Uri.parse(it).host }
             hosts + s.username + s.userId + s.accessToken + listOfNotNull(s.serverId, s.refreshToken) + s.headers.map { it.value }
         }
-        return servers + app.clouds.accounts.value.values
+        return servers + app.clouds.accounts.value.values + listOfNotNull(app.hardcover.username.value)
     }
 
     private fun time(ms: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date(ms))
@@ -193,7 +193,7 @@ class BugReport(private val app: TalewindApp) {
         fun share(context: Context, words: String, report: String) {
             val file = File(context.cacheDir, "reports/talewind-report.txt").apply { parentFile?.mkdirs() }
             file.writeText("What happened:\n${words.ifBlank { "(nothing written)" }}\n\n$report\n")
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.reports", file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
             val send = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
                 .putExtra(Intent.EXTRA_SUBJECT, "Talewind ${BuildConfig.VERSION_NAME} problem report")

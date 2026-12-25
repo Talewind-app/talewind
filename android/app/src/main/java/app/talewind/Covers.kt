@@ -14,7 +14,7 @@ import java.io.File
 
 /** Covers of local books, one file per book. Server books use the server's own. */
 object Covers {
-    private fun file(context: Context, bookId: Long) = File(context.filesDir, "covers/$bookId")
+    fun file(context: Context, bookId: Long) = File(context.filesDir, "covers/$bookId")
 
     fun save(context: Context, bookId: Long, bytes: ByteArray) {
         file(context, bookId).apply { parentFile?.mkdirs() }.writeBytes(smaller(bytes))

@@ -2,10 +2,12 @@ package app.talewind
 
 import android.app.Application
 import android.content.ComponentName
+import android.view.SurfaceView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -24,6 +27,7 @@ import uniffi.talewind_core.Book
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.Chapter
+import uniffi.talewind_core.ListeningSession
 import uniffi.talewind_core.ServerClient
 import uniffi.talewind_core.ServerException
 import uniffi.talewind_core.ServerItem
@@ -44,7 +48,11 @@ data class PlayerUi(
     val positionSecs: Double = 0.0,
     val durationSecs: Double = 0.0,
     val speed: Float = 1f,
+    /** How fast the book has really been going lately, for the time left. */
+    val realSpeed: Float = 1f,
     val sleep: SleepTimer = SleepTimer.Off,
+    /** How wide the video is for its height; null for a book without video. */
+    val videoAspect: Float? = null,
 )
 
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
@@ -59,7 +67,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The full player covers the screen. */
     val showPlayer = MutableStateFlow(false)
+    /** A video covers even the player. */
+    val fullScreen = MutableStateFlow(false)
     private var controller: MediaController? = null
+
+    /** Asked for before the player was there. */
+    private var waiting: Book? = null
     private var opening: Job? = null
 
     /** A book is on its way to the player. */
@@ -75,7 +88,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { app.talewind.sleep.collect { _ui.value = _ui.value.copy(sleep = it) } }
         viewModelScope.launch { app.talewind.libraryChanges.collect { reread() } }
         // The last book waits in the player bar, ready to go on.
-        lib.books().firstOrNull { it.lastPlayedAt != null && !it.finished }?.let {
+        lib.lastBook()?.let {
             show(it)
             if (settings.now.openPlayerOnLaunch) showPlayer.value = true
         }
@@ -91,6 +104,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                         if (id != _ui.value.book?.id) lib.book(id)?.let(::show)
                     }
 
+                    /** The speed can change from a car's screen too. */
+                    override fun onPlaybackParametersChanged(parameters: PlaybackParameters) {
+                        if (c.currentMediaItem != null && c.currentMediaItem?.bookId == _ui.value.book?.id) _ui.value = _ui.value.copy(speed = parameters.speed)
+                    }
+
                     override fun onPlayerError(error: PlaybackException) {
                         // The core's own words (such as an expired sign-in) are nested inside the player's error.
                         val cause = generateSequence<Throwable>(error) { it.cause }.firstOrNull { it is ServerException }
@@ -103,6 +121,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     showPlaying()
                 }
             }
+            waiting?.let(::play)
+            waiting = null
             syncWithServers()
             tickLoop()
         }
@@ -112,7 +132,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         val going = c.playWhenReady && c.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
         val starting = loading || going && c.playbackState == Player.STATE_BUFFERING
-        _ui.value = _ui.value.copy(isPlaying = starting || going && c.playbackState == Player.STATE_READY, isStarting = starting)
+        val video = if (c.currentMediaItem?.bookId == _ui.value.book?.id) c.currentTracks.videoAspect() else null
+        _ui.value = _ui.value.copy(isPlaying = starting || going && c.playbackState == Player.STATE_READY, isStarting = starting, videoAspect = video)
     }
 
     private fun whyNotPlayed(error: PlaybackException) = when {
@@ -213,10 +234,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadFromServer(kind: ServerKind, item: ServerItem) = getApplication<TalewindApp>().downloads.request(add(kind, item).id)
 
     private fun add(kind: ServerKind, item: ServerItem): Book =
-        lib.addRemoteBook(kind, item.id, item.title, item.author, item.durationSecs).also { refresh() }
+        lib.addRemoteBook(kind, item.id, item.title, item.author, item.durationSecs).also {
+            refresh()
+            Genres.look(getApplication())
+        }
 
     fun play(book: Book) {
-        val c = controller ?: return
+        val c = controller
+        if (c == null) {
+            waiting = book
+            show(book)
+            return
+        }
         stopOpening()
         if (c.currentMediaItem?.bookId == book.id && c.playbackState != Player.STATE_IDLE && c.playbackState != Player.STATE_ENDED) {
             c.play()
@@ -281,6 +310,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun pause() { controller?.pause() }
+    fun showVideoOn(view: SurfaceView) { controller?.setVideoSurfaceView(view) }
+
+    /** Does nothing if the video has moved on to another view. */
+    fun stopVideoOn(view: SurfaceView) { controller?.clearVideoSurfaceView(view) }
+
     fun skipBack() = move { it - settings.now.skipBackSecs }
     fun skipForward() = move { it + settings.now.skipForwardSecs }
 
@@ -292,16 +327,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun nextChapter() {
-        val next = _ui.value.chapters.getOrNull((_ui.value.chapter ?: return) + 1) ?: return
-        jumpTo(next.start + CHAPTER_LEAD_SECS)
+        nextChapterFrom(_ui.value.chapters, _ui.value.positionSecs)?.let(::jumpTo)
     }
 
     /** Back to the start of the chapter, or to the one before when it has only just started. */
     fun previousChapter() {
-        val i = _ui.value.chapter ?: return
-        val current = _ui.value.chapters[i]
-        val target = if (_ui.value.positionSecs - current.start > 3 || i == 0) current else _ui.value.chapters[i - 1]
-        jumpTo(target.start + CHAPTER_LEAD_SECS)
+        previousChapterFrom(_ui.value.chapters, _ui.value.positionSecs)?.let(::jumpTo)
     }
 
     /** Moves within the book. One that isn't loaded yet starts playing from there. */
@@ -320,10 +351,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun showPosition(c: Player) {
-        val at = c.bookPositionSecs
+    /** Straight from the player. The controller only guesses between updates, which is off while pauses are shortened. */
+    private fun playing() = getApplication<TalewindApp>().playing?.invoke()?.takeIf { it.bookId == _ui.value.book?.id }
+
+    private fun showPosition(c: Player, at: Double = c.bookPositionSecs) {
         _ui.value = _ui.value.copy(
             positionSecs = at,
+            realSpeed = playing()?.realSpeed ?: _ui.value.speed,
             durationSecs = c.bookDurationSecs.takeIf { it > 0 } ?: _ui.value.durationSecs,
             chapter = chapterAt(_ui.value.chapters, at)?.toInt(),
         )
@@ -331,8 +365,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSpeed(speed: Float) {
         controller?.setPlaybackSpeed(speed)
-        if (settings.now.globalSpeedOn) settings.update { it.copy(globalSpeed = speed) }
-        else _ui.value.book?.let { lib.setSpeed(it.id, speed) }
+        getApplication<TalewindApp>().saveSpeed(_ui.value.book?.id, speed)
         _ui.value = _ui.value.copy(speed = speed)
     }
 
@@ -345,18 +378,25 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         _ui.value = _ui.value.copy(speed = speed)
     }
 
-    /** `choice` is minutes, [Prefs.END_OF_CHAPTER], or null for off. */
+    /** `choice` is minutes, a number of chapters as [Prefs.END_OF_CHAPTER] times that, or null for off. */
     fun setSleep(choice: Int?) {
-        getApplication<TalewindApp>().sleep.value = when (choice) {
-            null -> SleepTimer.Off
-            Prefs.END_OF_CHAPTER -> SleepTimer.EndOfChapter
-            else -> SleepTimer.Countdown((choice * 60).toUInt())
-        }
+        getApplication<TalewindApp>().sleep.value = if (choice == null) SleepTimer.Off else sleepTimerFor(choice)
         if (choice != null) settings.update { it.copy(lastSleep = choice) }
+    }
+
+    /** Gives the timer its full time again. Whoever does that is awake, so it's the place to come back to. */
+    fun startSleepOver() {
+        getApplication<TalewindApp>().sleep.value = settings.now.lastTimer()
+        _ui.value.book?.let { lib.setAutoBookmark(it.id, _ui.value.positionSecs, BookmarkKind.SLEEP) }
+    }
+
+    fun addSleep(minutes: Int) = getApplication<TalewindApp>().sleep.update { now ->
+        if (now is SleepTimer.Countdown) SleepTimer.Countdown(now.remainingSecs + (minutes * 60).toUInt()) else now
     }
 
     fun addBookmark(): Bookmark? = _ui.value.book?.let { lib.addBookmark(it.id, _ui.value.positionSecs, null) }
     fun bookmarks(): List<Bookmark> = _ui.value.book?.let { lib.bookmarks(it.id) } ?: emptyList()
+    fun history(): List<ListeningSession> = _ui.value.book?.let { lib.listeningHistory(it.id, HISTORY_SHOWN) } ?: emptyList()
     fun setNote(bookmark: Bookmark, note: String) = lib.setBookmarkNote(bookmark.id, note.trim().ifEmpty { null })
     fun deleteBookmark(bookmark: Bookmark) = lib.deleteBookmark(bookmark.id)
 
@@ -366,7 +406,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             delay(500)
             val c = controller ?: continue
             if (c.currentMediaItem?.bookId != _ui.value.book?.id) continue
-            showPosition(c)
+            showPosition(c, playing()?.positionSecs ?: c.bookPositionSecs)
             // The service saves the place, so the progress bars in the list follow from the library.
             if (c.isPlaying && ++n % 20 == 0) refresh()
         }
@@ -377,8 +417,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
-        /** Exactly on the start, rounding can land in the chapter before. */
-        const val CHAPTER_LEAD_SECS = 0.01
+        const val HISTORY_SHOWN = 50u
         const val AUTO_PLAY_WITHIN_MS = 10 * 60_000L
     }
 }

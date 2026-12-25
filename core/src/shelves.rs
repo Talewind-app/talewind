@@ -5,7 +5,7 @@ use crate::chapters::{chapters_of_files, natural_cmp, AudioFile};
 use crate::library::{row_to_book, Book, BookLibrary, LibraryError, BOOK_COLS};
 use crate::Chapter;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 pub(crate) const SCHEMA: &str = "
@@ -30,6 +30,20 @@ CREATE TABLE IF NOT EXISTS book_files (
   duration REAL NOT NULL,
   PRIMARY KEY (book_id, idx)
 );
+-- The order made by hand, for each level of the library (0 is the top).  A book can be in two: the top
+-- also shows books from linked folders.
+CREATE TABLE IF NOT EXISTS book_order (
+  level INTEGER NOT NULL,
+  book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  place INTEGER NOT NULL,
+  PRIMARY KEY (level, book_id)
+);
+CREATE TABLE IF NOT EXISTS folder_order (
+  level INTEGER NOT NULL,
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+  place INTEGER NOT NULL,
+  PRIMARY KEY (level, folder_id)
+);
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
@@ -39,6 +53,8 @@ pub enum SortBy {
     Author,
     Added,
     Duration,
+    /// As arranged by hand.  What hasn't been given a place yet comes after the rest, by title.
+    Manual,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
@@ -70,7 +86,7 @@ fn sort_books(books: &mut [Book], by: SortBy) {
     let title = |a: &Book, b: &Book| natural_cmp(&a.title, &b.title).then(a.id.cmp(&b.id));
     books.sort_by(|a, b| match by {
         SortBy::Recent => b.last_played_at.cmp(&a.last_played_at).then_with(|| title(a, b)),
-        SortBy::Title => title(a, b),
+        SortBy::Title | SortBy::Manual => title(a, b),
         // Books without an author go last.
         SortBy::Author => a
             .author
@@ -81,6 +97,28 @@ fn sort_books(books: &mut [Book], by: SortBy) {
         SortBy::Added => b.id.cmp(&a.id),
         SortBy::Duration => b.duration_secs.total_cmp(&a.duration_secs).then_with(|| title(a, b)),
     });
+}
+
+fn places(c: &Connection, sql: &str, level: Option<i64>) -> rusqlite::Result<HashMap<i64, i64>> {
+    c.prepare(sql)?.query_map([level.unwrap_or(0)], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+}
+
+fn sort_level_books(c: &Connection, books: &mut [Book], level: Option<i64>, by: SortBy) -> rusqlite::Result<()> {
+    sort_books(books, by);
+    if by == SortBy::Manual {
+        let places = places(c, "SELECT book_id, place FROM book_order WHERE level = ?1", level)?;
+        books.sort_by_key(|b| places.get(&b.id).copied().unwrap_or(i64::MAX));
+    }
+    Ok(())
+}
+
+fn sort_level(c: &Connection, folders: &mut [Folder], books: &mut [Book], level: Option<i64>, by: SortBy) -> rusqlite::Result<()> {
+    folders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    if by == SortBy::Manual {
+        let places = places(c, "SELECT folder_id, place FROM folder_order WHERE level = ?1", level)?;
+        folders.sort_by_key(|f| places.get(&f.id).copied().unwrap_or(i64::MAX));
+    }
+    sort_level_books(c, books, level, by)
 }
 
 fn matches(b: &Book, filter: BookFilter) -> bool {
@@ -139,7 +177,7 @@ pub(crate) fn write_chapters(c: &Connection, book_id: i64, chapters: &[Chapter])
     Ok(())
 }
 
-fn read_chapters_of(c: &Connection, book_id: i64) -> rusqlite::Result<Vec<Chapter>> {
+pub(crate) fn read_chapters_of(c: &Connection, book_id: i64) -> rusqlite::Result<Vec<Chapter>> {
     let mut s = c.prepare("SELECT title, start, duration FROM chapters WHERE book_id = ?1 ORDER BY idx")?;
     let rows = s.query_map([book_id], |r| Ok(Chapter { title: r.get(0)?, start: r.get(1)?, duration: r.get(2)? }))?;
     rows.collect()
@@ -214,9 +252,57 @@ impl BookLibrary {
             books.retain(|b| below(b.folder_id) && (found(&b.title) || b.author.as_deref().is_some_and(found)));
         }
         books.retain(|b| matches(b, filter));
-        folders.sort_by(|a, b| natural_cmp(&a.name, &b.name));
-        sort_books(&mut books, sort);
+        sort_level(&self.conn(), &mut folders, &mut books, folder, sort)?;
         Ok(Shelf { folders, books })
+    }
+
+    /// The top level of the library without the folders in `apart` (linked folders), which are opened from a
+    /// menu of their own. Of their books, it shows the ones being listened to and the `kept` ones (downloads).
+    /// A search still finds everything.
+    pub fn main_shelf(&self, apart: &[i64], kept: &[i64], sort: SortBy, filter: BookFilter, query: String) -> Result<Shelf, LibraryError> {
+        if apart.is_empty() || !query.trim().is_empty() {
+            return self.shelf(None, sort, filter, query);
+        }
+        let (mut folders, mut books) = {
+            let c = self.conn();
+            (all_folders(&c)?, all_books(&c)?)
+        };
+        fill_totals(&mut folders, &books);
+        let parents: HashMap<i64, Option<i64>> = folders.iter().map(|f| (f.id, f.parent_id)).collect();
+        let kept: HashSet<i64> = kept.iter().copied().collect();
+        books.retain(|b| {
+            let shown = if ancestry(&parents, b.folder_id).iter().any(|f| apart.contains(f)) {
+                kept.contains(&b.id) || matches(b, BookFilter::InProgress) || filter == BookFilter::Finished
+            } else {
+                b.folder_id.is_none() || filter != BookFilter::All
+            };
+            shown && matches(b, filter)
+        });
+        folders.retain(|f| filter == BookFilter::All && f.parent_id.is_none() && !apart.contains(&f.id));
+        sort_level(&self.conn(), &mut folders, &mut books, None, sort)?;
+        Ok(Shelf { folders, books })
+    }
+
+    /// Keeps the order made by hand for one level of the library, given everything on it in that order.
+    pub fn arrange(&self, level: Option<i64>, folders: &[i64], books: &[i64]) -> Result<(), LibraryError> {
+        let mut c = self.conn();
+        let tx = c.transaction()?;
+        let level = level.unwrap_or(0);
+        for (table, of, ids) in [("folder_order", "folder", folders), ("book_order", "book", books)] {
+            tx.execute(&format!("DELETE FROM {table} WHERE level = ?1"), [level])?;
+            // One removed in the meantime gets no place.
+            let mut s = tx.prepare(&format!("INSERT INTO {table} (level, {of}_id, place) SELECT ?1, id, ?3 FROM {of}s WHERE id = ?2"))?;
+            for (i, id) in ids.iter().enumerate() {
+                s.execute(params![level, id, i as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn is_arranged(&self, level: Option<i64>) -> Result<bool, LibraryError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM book_order WHERE level = ?1) OR EXISTS (SELECT 1 FROM folder_order WHERE level = ?1)";
+        Ok(self.conn().query_row(sql, [level.unwrap_or(0)], |r| r.get(0))?)
     }
 
     /// Every folder, with the ones around it in its name ("Series / Part 1"), for choosing one.
@@ -298,6 +384,9 @@ impl BookLibrary {
     pub fn set_finished(&self, books: &[i64], finished: bool, now_epoch: i64) -> Result<(), LibraryError> {
         let c = self.conn();
         for b in books {
+            if !finished {
+                crate::goals::take_back_finish(&c, *b)?;
+            }
             // A server only takes "unfinished" as a changed position, so a server book steps back a second.
             c.execute(
                 "UPDATE books SET finished = ?2,
@@ -335,7 +424,7 @@ impl BookLibrary {
         let mut books = all_books(&c)?;
         books.retain(|b| b.folder_id == current.folder_id);
         // The book that just played is always first in this order: follow the titles instead.
-        sort_books(&mut books, if sort == SortBy::Recent { SortBy::Title } else { sort });
+        sort_level_books(&c, &mut books, current.folder_id, if sort == SortBy::Recent { SortBy::Title } else { sort })?;
         Ok(books.into_iter().skip_while(|b| b.id != id).skip(1).find(|b| include_finished || !b.finished))
     }
 
@@ -350,6 +439,7 @@ impl BookLibrary {
         // The book may have been removed while its chapters were being fetched.
         if get_book(&tx, book_id)?.is_some() {
             write_chapters(&tx, book_id, chapters)?;
+            crate::cue::apply(&tx, book_id)?;
         }
         tx.commit()?;
         Ok(())
@@ -413,6 +503,9 @@ impl BookLibrary {
         }
         for (b, offset) in parts.iter().zip(&offsets) {
             tx.execute("UPDATE bookmarks SET book_id = ?2, time = time + ?3 WHERE book_id = ?1", params![b.id, id, offset])?;
+            crate::history::move_to_joined(&tx, b.id, id, *offset)?;
+            crate::goals::forget_part(&tx, b.id, id)?;
+            crate::pdfs::copy_to(&tx, b.id, id)?;
             tx.execute("DELETE FROM books WHERE id = ?1", [b.id])?;
         }
         let book = get_book(&tx, id)?;
@@ -439,7 +532,10 @@ impl BookLibrary {
                 params![f.title, book.author, f.uri, f.duration_secs, position, book.speed, heard, book.last_played_at.filter(|_| position > 0.0 && !heard)],
             )?;
             let part: i64 = tx.query_row("SELECT id FROM books WHERE uri = ?1", [&f.uri], |r| r.get(0))?;
-            tx.execute("UPDATE books SET folder_id = ?2 WHERE id = ?1", params![part, folder])?;
+            tx.execute(
+                "UPDATE books SET folder_id = ?2, (genre, genre_from) = (SELECT genre, genre_from FROM books WHERE id = ?3) WHERE id = ?1",
+                params![part, folder, id],
+            )?;
             if f.chapters.len() > 1 {
                 write_chapters(&tx, part, &f.chapters)?;
             }
@@ -447,6 +543,10 @@ impl BookLibrary {
                 "UPDATE bookmarks SET book_id = ?2, time = MAX(time - ?3, 0) WHERE book_id = ?1 AND (time < ?4 OR ?5)",
                 params![id, part, start, end, i == files.len() - 1],
             )?;
+            if i == 0 {
+                crate::pdfs::copy_to(&tx, id, part)?;
+            }
+            crate::history::move_to_part(&tx, id, part, start, end, i == files.len() - 1)?;
             start = end;
         }
         tx.execute("DELETE FROM books WHERE id = ?1", [id])?;
@@ -469,6 +569,29 @@ mod tests {
 
     fn titles(s: &Shelf) -> Vec<&str> {
         s.books.iter().map(|b| b.title.as_str()).collect()
+    }
+
+    #[test]
+    fn main_shelf_keeps_linked_folders_apart() {
+        let l = lib();
+        let linked = l.create_folder("Linked".into(), None).unwrap();
+        let author = l.create_folder("Author".into(), Some(linked)).unwrap();
+        let own = l.create_folder("Own".into(), None).unwrap();
+        let [started, kept, idle, done, _loose, inside] = ["started", "kept", "idle", "done", "loose", "inside"].map(|t| add(&l, t, 100.0));
+        l.move_items(&[started, kept, idle, done], &[], Some(author)).unwrap();
+        l.move_items(&[inside], &[], Some(own)).unwrap();
+        l.save_position(started, 50.0, 100.0, 10).unwrap();
+        l.set_finished(&[done], true, 20).unwrap();
+        let shelf = |filter, query: &str| l.main_shelf(&[linked], &[kept], SortBy::Recent, filter, query.into()).unwrap();
+
+        let all = shelf(BookFilter::All, "");
+        assert_eq!(titles(&all), ["started", "kept", "loose"]);
+        assert_eq!(all.folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Own"]);
+        assert_eq!(titles(&shelf(BookFilter::InProgress, "")), ["started"]);
+        assert_eq!(titles(&shelf(BookFilter::NotStarted, "")), ["inside", "kept", "loose"]);
+        assert_eq!(titles(&shelf(BookFilter::Finished, "")), ["done"]);
+        assert_eq!(titles(&shelf(BookFilter::All, "idle")), ["idle"]);
+        assert_eq!(l.shelf(Some(author), SortBy::Title, BookFilter::All, "".into()).unwrap().books.len(), 4);
     }
 
     #[test]
@@ -577,5 +700,34 @@ mod tests {
         l.set_finished(&[r], false, 3).unwrap();
         let r = l.book(r).unwrap().unwrap();
         assert_eq!((r.position_secs, r.finished, r.sync_pending, r.last_played_at), (49.0, false, true, Some(3)));
+    }
+
+    #[test]
+    fn keeps_an_order_made_by_hand() {
+        let l = BookLibrary::open(":memory:".into()).unwrap();
+        let folder = l.create_folder("F".into(), None).unwrap();
+        let other = l.create_folder("G".into(), None).unwrap();
+        let ids: Vec<i64> = ["A", "B", "C"].iter().map(|t| l.add_book(t.to_string(), None, t.to_string(), 10.0).unwrap().id).collect();
+        let titles = |level| -> String { l.shelf(level, SortBy::Manual, BookFilter::All, "".into()).unwrap().books.iter().map(|b| b.title.as_str()).collect() };
+        assert!(!l.is_arranged(None).unwrap());
+        assert_eq!(titles(None), "ABC");
+        l.arrange(None, &[other, folder], &[ids[2], ids[0], ids[1]]).unwrap();
+        assert!(l.is_arranged(None).unwrap());
+        assert_eq!(titles(None), "CAB");
+        assert_eq!(l.main_shelf(&[folder], &[], SortBy::Manual, BookFilter::All, "".into()).unwrap().books[0].title, "C");
+        assert_eq!(l.shelf(None, SortBy::Manual, BookFilter::All, "".into()).unwrap().folders[0].id, other);
+        assert_eq!(l.shelf(None, SortBy::Title, BookFilter::All, "".into()).unwrap().folders[0].id, folder);
+        // The next book follows it, and a new one goes last.
+        assert_eq!(l.next_book(ids[2], SortBy::Manual, true).unwrap().unwrap().title, "A");
+        l.add_book("0".into(), None, "0".into(), 10.0).unwrap();
+        assert_eq!(titles(None), "CAB0");
+        // Each level has its own.
+        l.move_items(&ids, &[], Some(folder)).unwrap();
+        assert_eq!(titles(Some(folder)), "ABC");
+        l.arrange(Some(folder), &[], &[ids[1], ids[0], ids[2], 999]).unwrap();
+        l.delete_book(ids[0]).unwrap();
+        assert_eq!(titles(Some(folder)), "BC");
+        l.move_items(&ids[1..], &[], None).unwrap();
+        assert_eq!(titles(None), "CB0");
     }
 }
