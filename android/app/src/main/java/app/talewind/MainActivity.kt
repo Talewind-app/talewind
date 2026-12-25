@@ -21,7 +21,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) OpenAudioActivity.handle(talewind, intent)
+        if (savedInstanceState == null) {
+            OpenAudioActivity.handle(talewind, intent)
+            PodcastWorker.handle(talewind, intent)
+        }
         setContent {
             val prefs by talewind.settings.prefs.collectAsState()
             val dark = when (prefs.theme) {
@@ -42,6 +45,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         OpenAudioActivity.handle(talewind, intent)
+        PodcastWorker.handle(talewind, intent)
     }
 
     override fun onResume() {
@@ -98,6 +102,12 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     }
     val pdf by app.pdfs.open.collectAsState()
     val ebook by app.ebooks.open.collectAsState()
+    val podcast by app.podcasts.toOpen.collectAsState()
+    LaunchedEffect(podcast) {
+        if (podcast == null) return@LaunchedEffect
+        vm.showPlayer.value = false
+        screen = Screen.Podcasts
+    }
     OfferCrashReport { screen = Screen.Report }
     val toLibrary = { screen = Screen.Library }
     when {

@@ -37,6 +37,7 @@ import uniffi.talewind_core.Book
 import uniffi.talewind_core.CloudClient
 import uniffi.talewind_core.CloudException
 import uniffi.talewind_core.ServerException
+import uniffi.talewind_core.ServerTrack
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -71,7 +72,11 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             try {
                 // Android can refuse this when the app isn't open. The download goes on, in shorter turns.
                 runCatching { setForeground(info(book.title, 0f)) }
-                if (book.cloud) downloadFromCloud(book) else download(book)
+                when {
+                    book.cloud -> downloadFromCloud(book)
+                    book.isEpisode -> downloadEpisode(book)
+                    else -> download(book)
+                }
                 if (downloads.isWanted(id)) {
                     downloads.finish(id)
                     app.pdfs.keep(book)
@@ -102,6 +107,14 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
         }
         return Result.success()
+    }
+
+    private suspend fun downloadEpisode(book: Book) {
+        val episode = app.library.episodeOfBook(book.id) ?: throw GiveUp("This episode is gone.")
+        downloads.set(book.id, DownloadState.Running(0f))
+        downloads.saveTracks(book.id, listOf(ServerTrack(episode.audio, 0.0, 0.0)))
+        val file = File(downloads.dir(book.id), "0")
+        if (!file.exists()) fetch(episode.audio, file) { progress(book, it.toFloat()) }
     }
 
     private suspend fun download(book: Book) {
@@ -303,7 +316,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val part = File(file.path + ".part")
         val version = File(file.path + ".version")
         val have = part.length()
-        val request = Request.Builder().url(url).header("Accept-Encoding", "identity")
+        val request = Request.Builder().url(url).header("Accept-Encoding", "identity").header("User-Agent", "Talewind")
         if (have > 0) {
             request.header("Range", "bytes=$have-")
             // If the file was replaced on the server, it starts over instead of joining two halves.
@@ -319,7 +332,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     part.delete()
                     throw IOException("The file changed")
                 }
-                if (response.code == 404) throw GiveUp("The book is no longer on the server.")
+                if (response.code == 404) throw GiveUp("It's no longer on the server.")
                 if (response.code in 400..499 && response.code != 408 && response.code != 429) throw GiveUp("The server refused the download (${response.code}).")
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                 val resumed = response.code == 206

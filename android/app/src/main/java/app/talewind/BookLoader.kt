@@ -48,7 +48,7 @@ class BookLoader(private val context: Context) {
         val book = lib.book(bookId) ?: return@withContext null
         lib.episodeOfBook(bookId)?.let { e ->
             e.picture?.let { context.talewind.podcasts.fetchCover(bookId, it) }
-            return@withContext ready(book, listOf(episodeItem(book, e)))
+            return@withContext ready(book, listOf(episodeItem(book, e, context.talewind.downloads.tracks(bookId)?.singleOrNull()?.url)))
         }
         val itemId = book.remoteItem
         when {
