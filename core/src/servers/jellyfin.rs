@@ -19,8 +19,8 @@ pub(super) fn authorization(device_id: &str, token: Option<&str>) -> String {
     format!("MediaBrowser Client=\"Talewind\", Device=\"Android\", DeviceId=\"{device_id}\", Version=\"{APP_VERSION}\"{token}")
 }
 
-fn probe(door: &mut Door) -> Result<()> {
-    let info = door.probe("/System/Info/Public")?;
+pub(super) fn probe(door: &mut Door, timeout: Duration) -> Result<()> {
+    let info = door.fetch("/System/Info/Public", timeout)?;
     if text(&info["Id"]).is_none() || text(&info["Version"]).is_none() {
         return Err(ServerError::WrongServer { kind: door.kind.name() });
     }
@@ -28,7 +28,7 @@ fn probe(door: &mut Door) -> Result<()> {
 }
 
 pub(super) fn sign_in(mut door: Door, username: &str, password: &str) -> Result<ServerSession> {
-    probe(&mut door)?;
+    probe(&mut door, TIMEOUT)?;
     finish(door, "/Users/AuthenticateByName", json!({ "Username": username, "Pw": password }))
 }
 
@@ -54,7 +54,7 @@ pub(super) struct QuickConnect {
 
 impl QuickConnect {
     pub(super) fn start(mut door: Door) -> Result<(String, Self)> {
-        probe(&mut door)?;
+        probe(&mut door, TIMEOUT)?;
         let reply = door.post("/QuickConnect/Initiate", &[("Authorization", authorization(&door.device_id, None))], json!({}))?;
         if !reply.status.is_success() {
             return Err(ServerError::CodeSignInDisabled);
@@ -75,8 +75,7 @@ impl QuickConnect {
         if v["Authenticated"] != true {
             return Ok(None);
         }
-        let door = Door { kind: d.kind, agent: d.agent.clone(), base: d.base.clone(), headers: d.headers.clone(), device_id: d.device_id.clone() };
-        finish(door, "/Users/AuthenticateWithQuickConnect", json!({ "Secret": self.secret })).map(Some)
+        finish(d.clone(), "/Users/AuthenticateWithQuickConnect", json!({ "Secret": self.secret })).map(Some)
     }
 }
 

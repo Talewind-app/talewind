@@ -12,7 +12,6 @@ pub(super) const CLOCK_SLACK_SECS: i64 = 45;
 const LAST_KEPT_PLACE: f64 = 0.89;
 /// Past the first minute, whose places Plex ignores.
 const SURELY_KEPT_MS: i64 = 65_000;
-const FIND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Track {
@@ -68,11 +67,11 @@ impl Pin {
         let Some(token) = text(&v["authToken"]) else { return Ok(None) };
         let user = plex_tv(&self.agent, Method::GET, "/user", &self.device_id, Some(&token))?;
         let servers = plex_tv(&self.agent, Method::GET, "/resources?includeHttps=1&includeRelay=1", &self.device_id, Some(&token))?;
-        let (server_url, other_urls, server_id, access_token) = self.choose(&servers)?;
+        let (server_url, addresses, server_id, access_token) = self.choose(&servers)?;
         Ok(Some(ServerSession {
             kind: ServerKind::Plex,
             server_url,
-            other_urls,
+            addresses,
             server_id: Some(server_id),
             user_id: text(&user["uuid"]).ok_or_else(bad)?,
             username: text(&user["username"]).or_else(|| text(&user["title"])).unwrap_or_default(),
@@ -83,7 +82,7 @@ impl Pin {
         }))
     }
 
-    /// The server to use: the one at the typed address, else the first that answers, own ones first.
+    /// The server to use and all its addresses: the one at the typed address, else the first that answers, own ones first.
     fn choose(&self, resources: &Value) -> Result<(String, Vec<String>, String, String)> {
         let mut servers: Vec<_> = resources
             .as_array()
@@ -97,10 +96,10 @@ impl Pin {
             if let Some(typed) = &self.address {
                 urls.retain(|u| u != typed);
                 if first_reachable(&self.agent, std::slice::from_ref(typed), &id, &self.extra).is_some() {
+                    urls.insert(0, typed.clone());
                     return Ok((typed.clone(), urls, id, token));
                 }
             } else if let Some(url) = first_reachable(&self.agent, &urls, &id, &self.extra) {
-                urls.retain(|u| *u != url);
                 return Ok((url, urls, id, token));
             }
         }
@@ -141,16 +140,21 @@ fn addresses(connections: &Value) -> Vec<String> {
 }
 
 /// The first of `urls` where the server with this id answers. They're all asked at once.
-pub(super) fn first_reachable(agent: &Agent, urls: &[String], server_id: &str, extra: &[ServerHeader]) -> Option<String> {
-    let answers = |url: &String| {
-        let reply = exchange(agent, ServerKind::Plex, Method::GET, &format!("{url}/identity"), extra, &[], None, FIND_TIMEOUT).ok()?;
-        let v: Value = serde_json::from_str(&reply.body).ok()?;
-        (v["MediaContainer"]["machineIdentifier"] == server_id).then(|| url.clone())
-    };
+fn first_reachable(agent: &Agent, urls: &[String], server_id: &str, extra: &[ServerHeader]) -> Option<String> {
     std::thread::scope(|s| {
-        let asked: Vec<_> = urls.iter().map(|u| s.spawn(move || answers(u))).collect();
-        asked.into_iter().find_map(|t| t.join().ok().flatten())
+        let ask = |url: &String| {
+            let mut door = Door { kind: ServerKind::Plex, agent: agent.clone(), base: url.clone(), headers: extra.to_vec(), device_id: String::new() };
+            s.spawn(move || is_server(&mut door, Some(server_id)))
+        };
+        let asked: Vec<_> = urls.iter().map(ask).collect();
+        asked.into_iter().zip(urls).find_map(|(t, url)| t.join().unwrap_or(false).then(|| url.clone()))
     })
+}
+
+/// Whether the server with this id is behind `door`.
+pub(super) fn is_server(door: &mut Door, server_id: Option<&str>) -> bool {
+    let id = door.fetch("/identity", FIND_TIMEOUT).ok().and_then(|v| text(&v["MediaContainer"]["machineIdentifier"]));
+    id.is_some() && id.as_deref() == server_id
 }
 
 /// Plex numbers items per server, so a book's id here is `<server id>:<number>`.

@@ -23,6 +23,12 @@ use ureq::Agent;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Looking a book's progress up holds playback, so it gives up sooner.
 const PROGRESS_TIMEOUT: Duration = Duration::from_secs(5);
+/// For finding out which address a server answers at.
+const FIND_TIMEOUT: Duration = Duration::from_secs(5);
+/// How much longer a better address gets once another has answered.
+const BETTER_WAIT: Duration = Duration::from_secs(1);
+/// Servers out of reach often don't refuse a connection but leave it hanging.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// Expanded items of long books (hundreds of files) run to several megabytes.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -64,7 +70,7 @@ pub enum ServerError {
     InvalidHeader { name: String },
     #[error("No {kind} server answered at that address.")]
     WrongServer { kind: &'static str },
-    #[error("Cloudflare Access is blocking this server. Check the Client ID and Client Secret under Cloudflare Access.")]
+    #[error("Cloudflare Access is blocking this server. It needs two headers, CF-Access-Client-Id and CF-Access-Client-Secret, with the values of your service token.")]
     CloudflareAccess,
     #[error("The username or password is wrong.")]
     BadCredentials,
@@ -80,6 +86,8 @@ pub enum ServerError {
     SessionExpired { kind: &'static str },
     #[error("Can't reach the {kind} server.")]
     Unreachable { kind: &'static str, detail: String },
+    #[error("This is another {kind} server, or it doesn't accept your sign-in.")]
+    OtherServer { kind: &'static str },
     #[error("Plex isn't keeping your place. Turn on \"Store track progress\" in the library's advanced settings in Plex.")]
     PlaceNotKept,
     #[error("The book is no longer on the server.")]
@@ -112,9 +120,10 @@ pub struct ServerHeader {
 #[derive(Clone, PartialEq, uniffi::Record)]
 pub struct ServerSession {
     pub kind: ServerKind,
+    /// The one of `addresses` in use.
     pub server_url: String,
-    /// Other addresses of the same server, for when `server_url` doesn't answer (Plex, away from home).
-    pub other_urls: Vec<String>,
+    /// All the addresses of the server, the preferred one first: at home and away, say.
+    pub addresses: Vec<String>,
     /// Plex's id for the server. Its item ids are only unique within one server.
     pub server_id: Option<String>,
     pub user_id: String,
@@ -125,6 +134,24 @@ pub struct ServerSession {
     pub headers: Vec<ServerHeader>,
     /// Identifies this installation to Jellyfin and Plex. The token belongs to it.
     pub device_id: String,
+}
+
+impl ServerSession {
+    /// The extra headers for requests to `base`. They're for the gate in front of an outside address, so
+    /// a server that has one doesn't get them at a home address, where they'd often go unencrypted.
+    fn extra(&self, base: &str) -> &[ServerHeader] {
+        let gated_elsewhere = is_home_url(base) && self.addresses.iter().any(|a| !is_home_url(a));
+        if gated_elsewhere { &[] } else { &self.headers }
+    }
+}
+
+/// How an address of a server did when it was tried.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AddressCheck {
+    /// Complete, and moved on to where the server said it is.
+    pub address: String,
+    /// Null when the server answered there.
+    pub problem: Option<String>,
 }
 
 /// Where the app keeps the session. Called whenever the server replaces the tokens: the old
@@ -195,6 +222,7 @@ struct RemoteProgress {
 }
 
 /// What a sign-in talks to before there is a session.
+#[derive(Clone)]
 struct Door {
     kind: ServerKind,
     agent: Agent,
@@ -208,12 +236,21 @@ impl Door {
         Ok(Self { kind, agent: agent(), base: normalize_address(address)?, headers: clean_headers(headers)?, device_id })
     }
 
+    /// Makes sure that the right kind of server is behind it.
+    fn probe(&mut self, timeout: Duration) -> Result<()> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::probe(self, timeout).map(|_| ()),
+            ServerKind::Jellyfin => jellyfin::probe(self, timeout),
+            ServerKind::Plex => self.fetch("/identity", timeout).map(|_| ()),
+        }
+    }
+
     /// Fetches a page that says what the server is. If the server sends http:// on to https://, later
     /// requests go there directly, so neither the password nor the audio depends on a redirect.
-    fn probe(&mut self, path: &str) -> Result<Value> {
+    fn fetch(&mut self, path: &str, timeout: Duration) -> Result<Value> {
         for _ in 0..3 {
             let url = format!("{}{path}", self.base);
-            let reply = exchange(&self.agent, self.kind, Method::GET, &url, &self.headers, &[], None, TIMEOUT)?;
+            let reply = exchange(&self.agent, self.kind, Method::GET, &url, &self.headers, &[], None, timeout)?;
             if let Some(next) = reply.location.as_deref().and_then(|l| same_host_base(&url, l, path)) {
                 self.base = next;
                 continue;
@@ -233,8 +270,8 @@ impl Door {
     fn session(self, user_id: String, username: String, access_token: String) -> ServerSession {
         ServerSession {
             kind: self.kind,
+            addresses: vec![self.base.clone()],
             server_url: self.base,
-            other_urls: vec![],
             server_id: None,
             user_id,
             username,
@@ -246,23 +283,76 @@ impl Door {
     }
 }
 
-/// Signs in with a username and password (Audiobookshelf and Jellyfin). `address` may leave out
-/// `http://` or `https://`. `device_id` is a random id the app keeps for as long as it's installed.
+/// The door that opens, for a server with one or more addresses, and all the addresses. With several,
+/// the first that answers is used.
+fn find_door(kind: ServerKind, addresses: &[String], headers: Vec<ServerHeader>, device_id: &str) -> Result<(Door, Vec<String>)> {
+    let mut doors = Vec::new();
+    for a in addresses.iter().filter(|a| !a.trim().is_empty()) {
+        doors.push(Door::new(kind, a, headers.clone(), device_id.to_owned())?);
+    }
+    let Some(first) = doors.first().cloned() else { return Err(ServerError::InvalidAddress) };
+    if doors.len() == 1 {
+        return Ok((first.clone(), vec![first.base]));
+    }
+    let outside = doors.iter().any(|d| !is_home_url(&d.base));
+    let tries: Vec<_> = doors
+        .into_iter()
+        .map(|mut d| {
+            if outside && is_home_url(&d.base) {
+                d.headers.clear();
+            }
+            std::thread::spawn(move || (d.probe(FIND_TIMEOUT), d))
+        })
+        .collect();
+    let tried: Vec<(Result<()>, Door)> = tries.into_iter().filter_map(|t| t.join().ok()).collect();
+    let all = distinct(tried.iter().map(|(_, d)| d.base.clone()));
+    // The address that only needs a fix says more than the one that's out of reach.
+    let mut problem = None;
+    for (result, mut door) in tried {
+        match result {
+            Ok(()) => {
+                door.headers = clean_headers(headers)?;
+                return Ok((door, all));
+            }
+            Err(e) if problem.is_none() || matches!(problem, Some(ServerError::Unreachable { .. })) => problem = Some(e),
+            Err(_) => {}
+        }
+    }
+    Err(problem.unwrap_or(ServerError::InvalidAddress))
+}
+
+fn distinct(addresses: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for a in addresses {
+        if !all.contains(&a) {
+            all.push(a);
+        }
+    }
+    all
+}
+
+/// Signs in with a username and password (Audiobookshelf and Jellyfin). `addresses` are those of one
+/// server, the preferred one first, and may leave out `http://` or `https://`. `device_id` is a random
+/// id the app keeps for as long as it's installed.
 #[uniffi::export]
 pub fn server_sign_in(
     kind: ServerKind,
-    address: String,
+    addresses: Vec<String>,
     username: String,
     password: String,
     headers: Vec<ServerHeader>,
     device_id: String,
 ) -> Result<ServerSession> {
-    let door = Door::new(kind, &address, headers, device_id)?;
-    match kind {
+    let (door, all) = find_door(kind, &addresses, headers, &device_id)?;
+    let mut session = match kind {
         ServerKind::Audiobookshelf => audiobookshelf::sign_in(door, &username, &password),
         ServerKind::Jellyfin => jellyfin::sign_in(door, &username, &password),
         ServerKind::Plex => Err(ServerError::PasswordSignInDisabled),
+    }?;
+    if all.len() > 1 {
+        session.addresses = all;
     }
+    Ok(session)
 }
 
 /// Signing in by entering a short code somewhere you're already signed in: Plex's link page, or
@@ -271,6 +361,8 @@ pub fn server_sign_in(
 pub struct CodeSignIn {
     code: String,
     pending: Pending,
+    /// When there's more than one.
+    addresses: Vec<String>,
 }
 
 enum Pending {
@@ -280,21 +372,24 @@ enum Pending {
 
 #[uniffi::export]
 impl CodeSignIn {
-    /// Asks for a code. For Plex, `address` may be blank: the account knows its servers.
+    /// Asks for a code. Plex needs no address, because the account knows its servers.
     #[uniffi::constructor]
-    pub fn start(kind: ServerKind, address: String, headers: Vec<ServerHeader>, device_id: String) -> Result<Self> {
+    pub fn start(kind: ServerKind, addresses: Vec<String>, headers: Vec<ServerHeader>, device_id: String) -> Result<Self> {
+        let mut known = Vec::new();
         let (code, pending) = match kind {
             ServerKind::Jellyfin => {
-                let (code, q) = jellyfin::QuickConnect::start(Door::new(kind, &address, headers, device_id)?)?;
+                let (door, all) = find_door(kind, &addresses, headers, &device_id)?;
+                known = all;
+                let (code, q) = jellyfin::QuickConnect::start(door)?;
                 (code, Pending::Jellyfin(q))
             }
             ServerKind::Plex => {
-                let (code, p) = plex::Pin::start(&address, clean_headers(headers)?, device_id)?;
+                let (code, p) = plex::Pin::start(addresses.first().map_or("", String::as_str), clean_headers(headers)?, device_id)?;
                 (code, Pending::Plex(p))
             }
             ServerKind::Audiobookshelf => return Err(ServerError::CodeSignInDisabled),
         };
-        Ok(Self { code, pending })
+        Ok(Self { code, pending, addresses: known })
     }
 
     pub fn code(&self) -> String {
@@ -304,7 +399,12 @@ impl CodeSignIn {
     /// Whether the code has been entered; ask every few seconds. `None` means not yet.
     pub fn poll(&self) -> Result<Option<ServerSession>> {
         match &self.pending {
-            Pending::Jellyfin(q) => q.poll(),
+            Pending::Jellyfin(q) => Ok(q.poll()?.map(|mut s| {
+                if self.addresses.len() > 1 {
+                    s.addresses = self.addresses.clone();
+                }
+                s
+            })),
             Pending::Plex(p) => p.poll(),
         }
     }
@@ -321,6 +421,8 @@ pub struct ServerClient {
     refreshing: Mutex<Option<(Instant, ServerError)>>,
     /// Held while storing the session, so the latest one is stored last.
     saving: Mutex<()>,
+    /// Held while looking for the address that answers.
+    finding: Mutex<()>,
     store: Arc<dyn ServerSessionStore>,
     /// Plex's tracks by book, which progress is kept on.
     plex_tracks: Mutex<HashMap<String, Vec<plex::Track>>>,
@@ -332,7 +434,7 @@ pub struct ServerClient {
 impl ServerClient {
     #[uniffi::constructor]
     pub fn new(session: ServerSession, store: Arc<dyn ServerSessionStore>) -> Self {
-        Self { agent: agent(), kind: session.kind, session: Mutex::new(session), refreshing: Mutex::default(), saving: Mutex::default(), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
+        Self { agent: agent(), kind: session.kind, session: Mutex::new(session), refreshing: Mutex::default(), saving: Mutex::default(), finding: Mutex::default(), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
     }
 
     pub fn kind(&self) -> ServerKind {
@@ -343,12 +445,60 @@ impl ServerClient {
         self.session.lock().unwrap().server_url.clone()
     }
 
-    /// Replaces the extra headers (Cloudflare Access and the like) and stores them.
-    pub fn set_headers(&self, headers: Vec<ServerHeader>) -> Result<()> {
+    /// Tries the addresses with these headers, before they're saved. An empty list is for a server that
+    /// knows its own addresses (Plex). Fails only if one of them, or a header, can't be right anywhere.
+    pub fn check_addresses(&self, addresses: Vec<String>, headers: Vec<ServerHeader>) -> Result<Vec<AddressCheck>> {
+        let mut s = self.session();
+        s.headers = clean_headers(headers)?;
+        s.addresses = addresses.iter().filter(|a| !a.trim().is_empty()).map(|a| normalize_address(a)).collect::<Result<_>>()?;
+        if s.addresses.is_empty() && self.kind != ServerKind::Plex {
+            return Err(ServerError::InvalidAddress);
+        }
+        let tries: Vec<_> = s
+            .addresses
+            .iter()
+            .map(|a| {
+                let (agent, s, a) = (self.agent.clone(), s.clone(), a.clone());
+                std::thread::spawn(move || {
+                    let mut door = door_to(agent, &s, &a);
+                    let problem = door.probe(FIND_TIMEOUT).and_then(|()| same_account(&door, &s)).err();
+                    AddressCheck { address: door.base, problem: problem.map(|e| e.to_string()) }
+                })
+            })
+            .collect();
+        Ok(tries.into_iter().filter_map(|t| t.join().ok()).collect())
+    }
+
+    /// Replaces the addresses, unless `checks` is empty, and the extra headers (Cloudflare Access and the
+    /// like), and stores them. The first address without a problem is used from now on.
+    pub fn set_connection(&self, checks: Vec<AddressCheck>, headers: Vec<ServerHeader>) -> Result<()> {
         let headers = clean_headers(headers)?;
-        self.session.lock().unwrap().headers = headers;
+        {
+            let mut s = self.session.lock().unwrap();
+            s.headers = headers;
+            if let Some(c) = checks.iter().find(|c| c.problem.is_none()).or(checks.first()) {
+                s.server_url = c.address.clone();
+                s.addresses = distinct(checks.into_iter().map(|c| c.address));
+            }
+        }
         self.save_session();
         Ok(())
+    }
+
+    /// For when the phone changes networks: goes over to the preferred one of the server's addresses that
+    /// answers. Nothing changes if none do.
+    pub fn find_address(&self) {
+        let before = self.server_url();
+        self.move_address(&before, true);
+    }
+
+    /// `url` as it is on the address in use now, for a file that was looked up on another network.
+    pub fn current_url(&self, url: String) -> String {
+        let s = self.session.lock().unwrap();
+        match base_of(&s, &url) {
+            Some(base) if *base != s.server_url => format!("{}{}", s.server_url, &url[base.len()..]),
+            _ => url,
+        }
     }
 
     /// The headers an audio or cover request needs, or none when `url` isn't on this server. Fresh
@@ -358,7 +508,7 @@ impl ServerClient {
             return Ok(HashMap::new());
         }
         let s = self.fresh_session()?;
-        let mut all: HashMap<_, _> = s.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+        let mut all: HashMap<_, _> = s.extra(base_of(&s, &url).unwrap_or(&s.server_url)).iter().map(|h| (h.name.clone(), h.value.clone())).collect();
         all.extend(own_headers(&s).into_iter().map(|(k, v)| (k.to_owned(), v)));
         Ok(all)
     }
@@ -534,8 +684,7 @@ impl ServerClient {
 
 impl ServerClient {
     fn owns_url(&self, url: &str) -> bool {
-        let s = self.session.lock().unwrap();
-        std::iter::once(&s.server_url).chain(&s.other_urls).any(|base| url.strip_prefix(base.as_str()).is_some_and(|rest| rest.starts_with('/')))
+        base_of(&self.session.lock().unwrap(), url).is_some()
     }
 
     fn fresh_session(&self) -> Result<ServerSession> {
@@ -617,12 +766,15 @@ impl ServerClient {
     fn request(&self, method: Method, path: &str, body: Option<&Value>, timeout: Duration) -> Result<String> {
         let (mut refreshed, mut moved) = (false, false);
         loop {
-            let s = self.fresh_session()?;
-            let url = format!("{}{path}", s.server_url);
-            let reply = match exchange(&self.agent, self.kind, method.clone(), &url, &s.headers, &own_headers(&s), body, timeout) {
-                Err(e @ ServerError::Unreachable { .. }) if !moved && self.kind == ServerKind::Plex => {
+            let tried = self.server_url();
+            let sent = self.fresh_session().and_then(|s| {
+                let url = format!("{}{path}", s.server_url);
+                Ok((exchange(&self.agent, self.kind, method.clone(), &url, s.extra(&s.server_url), &own_headers(&s), body, timeout)?, s))
+            });
+            let (reply, s) = match sent {
+                Err(e @ ServerError::Unreachable { .. }) if !moved => {
                     moved = true;
-                    if self.move_address(&s) { continue } else { return Err(e) }
+                    if self.move_address(&tried, false) { continue } else { return Err(e) }
                 }
                 other => other?,
             };
@@ -639,22 +791,84 @@ impl ServerClient {
         }
     }
 
-    /// Switches to another address the server answers at. False if there is none.
-    fn move_address(&self, tried: &ServerSession) -> bool {
-        let Some(id) = &tried.server_id else { return false };
-        let Some(found) = plex::first_reachable(&self.agent, &tried.other_urls, id, &tried.headers) else { return false };
-        {
-            let mut s = self.session.lock().unwrap();
-            if s.server_url != tried.server_url {
-                return true;
-            }
-            s.other_urls.retain(|u| *u != found);
-            let old = std::mem::replace(&mut s.server_url, found);
-            s.other_urls.push(old);
+    /// Switches from `tried` to the preferred address that answers. That can only be another one unless
+    /// `again` is set. False if there is none.
+    fn move_address(&self, tried: &str, again: bool) -> bool {
+        let _one_at_a_time = self.finding.lock().unwrap();
+        let s = self.session();
+        if s.server_url != tried {
+            return true; // Another request has just found one.
         }
+        let choices: Vec<String> = s.addresses.iter().filter(|a| again || *a != tried).cloned().collect();
+        if s.addresses.len() < 2 {
+            return false;
+        }
+        let Some(found) = first_reachable(&self.agent, &s, &choices) else { return false };
+        if found == tried {
+            return true;
+        }
+        self.session.lock().unwrap().server_url = found;
         self.save_session();
         true
     }
+}
+
+/// Which of the server's addresses a URL is on.
+fn base_of<'a>(s: &'a ServerSession, url: &str) -> Option<&'a String> {
+    std::iter::once(&s.server_url).chain(&s.addresses).find(|base| url.strip_prefix(base.as_str()).is_some_and(|rest| rest.starts_with('/')))
+}
+
+fn door_to(agent: Agent, s: &ServerSession, base: &str) -> Door {
+    Door { kind: s.kind, agent, base: base.to_owned(), headers: s.extra(base).to_vec(), device_id: s.device_id.clone() }
+}
+
+/// Makes sure the account on the server behind `door` is the one that's signed in here.
+fn same_account(door: &Door, s: &ServerSession) -> Result<()> {
+    let (path, id) = match s.kind {
+        ServerKind::Audiobookshelf => ("/api/me", "id"),
+        ServerKind::Jellyfin => ("/Users/Me", "Id"),
+        ServerKind::Plex => return Ok(()),
+    };
+    let reply = exchange(&door.agent, s.kind, Method::GET, &format!("{}{path}", door.base), &door.headers, &own_headers(s), None, FIND_TIMEOUT)?;
+    // An expired token says nothing about whose server it is.
+    if reply.status.as_u16() == 401 && token_expiry(&s.access_token).is_some_and(|exp| exp <= now_secs()) {
+        return Ok(());
+    }
+    let user: Value = serde_json::from_str(&reply.body).unwrap_or_default();
+    if user[id] == s.user_id.as_str() { Ok(()) } else { Err(ServerError::OtherServer { kind: s.kind.name() }) }
+}
+
+/// The best of `choices`, which are in order, where the server answers. They're all asked at once, and
+/// the ones before an answer get a moment longer.
+fn first_reachable(agent: &Agent, s: &ServerSession, choices: &[String]) -> Option<String> {
+    let (tell, answers) = std::sync::mpsc::channel();
+    for (i, address) in choices.iter().enumerate() {
+        let (tell, mut door, plex_id) = (tell.clone(), door_to(agent.clone(), s, address), s.server_id.clone());
+        std::thread::spawn(move || {
+            let answered = match door.kind {
+                ServerKind::Plex => plex::is_server(&mut door, plex_id.as_deref()),
+                _ => door.probe(FIND_TIMEOUT).is_ok(),
+            };
+            let _ = tell.send((i, answered));
+        });
+    }
+    drop(tell);
+    let mut waiting: Vec<bool> = vec![true; choices.len()];
+    let mut best: Option<usize> = None;
+    let mut until = Instant::now() + FIND_TIMEOUT * 2;
+    while let Ok((i, answered)) = answers.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        waiting[i] = false;
+        if answered && best.is_none_or(|b| i < b) {
+            if best.is_none() {
+                until = Instant::now() + BETTER_WAIT;
+            }
+            best = Some(i);
+        }
+        if best.is_some_and(|b| !waiting[..b].contains(&true)) {
+            break;
+        }
+    }
+    best.map(|i| choices[i].clone())
 }
 
 #[derive(Debug, PartialEq)]
@@ -744,6 +958,7 @@ fn exchange(
 pub(crate) fn agent() -> Agent {
     Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
         .http_status_as_error(false)
         .max_redirects(0)
         .max_redirects_will_error(false)
@@ -851,6 +1066,10 @@ fn normalize_address(input: &str) -> Result<String> {
     // What the address bar shows in a browser: ABS's sign-in page, Jellyfin's and Plex's web apps.
     let path = ["/login", "/web/index.html", "/web"].iter().find_map(|s| path.strip_suffix(s)).unwrap_or(path);
     Ok(format!("{scheme}://{}{path}", authority.as_str().to_ascii_lowercase()))
+}
+
+fn is_home_url(url: &str) -> bool {
+    is_home_host(url.split_once("://").map_or(url, |(_, rest)| rest))
 }
 
 fn is_home_host(address: &str) -> bool {

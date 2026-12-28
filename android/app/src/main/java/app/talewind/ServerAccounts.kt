@@ -56,6 +56,12 @@ class ServerAccounts(context: Context) {
         throw IOException(e.message, e)
     }
 
+    /** `url` as it is on the address its server is at now, which may have changed since it was looked up. */
+    fun currentUrl(url: String): String = _clients.value.values.fold(url) { u, client -> client.currentUrl(u) }
+
+    /** The phone is on another network, where a server may be at another of its addresses. Not on the main thread. */
+    fun networkChanged() = _clients.value.values.forEach { it.findAddress() }
+
     @Synchronized
     fun signedIn(session: ServerSession) {
         write(session)
@@ -91,7 +97,7 @@ class ServerAccounts(context: Context) {
 
     private fun write(s: ServerSession) {
         val json = JSONObject()
-            .put("server", s.serverUrl).put("others", JSONArray(s.otherUrls)).put("serverId", s.serverId)
+            .put("server", s.serverUrl).put("addresses", JSONArray(s.addresses)).put("serverId", s.serverId)
             .put("userId", s.userId).put("username", s.username)
             .put("access", s.accessToken).put("refresh", s.refreshToken).put("device", s.deviceId)
             .put("headers", JSONArray(s.headers.map { JSONArray(listOf(it.name, it.value)) }))
@@ -103,12 +109,16 @@ class ServerAccounts(context: Context) {
     private fun load(kind: ServerKind): ServerSession? = runCatching {
         val j = JSONObject(Secrets.decrypt(prefs.getString(key(kind), null) ?: return null))
         fun optional(name: String) = if (j.has(name)) j.getString(name) else null
-        val others = j.optJSONArray("others") ?: JSONArray()
+        val server = j.getString("server")
+        // Until version 4 "others" had Plex's addresses besides the one in use.
+        val addresses = j.optJSONArray("addresses") ?: JSONArray().put(server).also { all ->
+            j.optJSONArray("others")?.let { o -> repeat(o.length()) { all.put(o.getString(it)) } }
+        }
         val headers = j.optJSONArray("headers") ?: JSONArray()
         ServerSession(
             kind = kind,
-            serverUrl = j.getString("server"),
-            otherUrls = List(others.length(), others::getString),
+            serverUrl = server,
+            addresses = List(addresses.length(), addresses::getString),
             serverId = optional("serverId"),
             userId = j.getString("userId"),
             username = j.getString("username"),

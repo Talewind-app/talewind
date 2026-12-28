@@ -2,6 +2,8 @@ package app.talewind
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import androidx.work.WorkManager
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -95,6 +97,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         AppLog.start(this)
         library = BookLibrary.open(getDatabasePath("library.db").also { it.parentFile?.mkdirs() }.path)
         servers = ServerAccounts(this)
+        followNetwork()
         settings = Settings(this)
         downloads = Downloads(this)
         linked = LinkedFolders(this)
@@ -110,6 +113,13 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
         logDownloads()
         backgroundScope.launch { podcasts.schedule() }
     }
+
+    /** Called right away too, for the network the app starts on. */
+    private fun followNetwork() = getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+        object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { backgroundScope.launch { servers.networkChanged() } }
+        },
+    )
 
     /** Notes how downloads go, and why Android stopped them. */
     private fun logDownloads() {
@@ -137,6 +147,8 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
     /** For everything fetched from a server outside the core and the player: covers and downloads. */
     val http by lazy {
         OkHttpClient.Builder()
+            // A cover or file may have been looked up on another network.
+            .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().url(servers.currentUrl(chain.request().url.toString())).build()) }
             // Runs again for each redirect, so the headers never follow one to another site.
             .addNetworkInterceptor { chain ->
                 val request = chain.request().newBuilder()

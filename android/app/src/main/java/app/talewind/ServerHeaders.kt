@@ -25,25 +25,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import uniffi.talewind_core.ServerHeader
 
-private const val CLIENT_ID = "CF-Access-Client-Id"
-private const val CLIENT_SECRET = "CF-Access-Client-Secret"
+/** The extra headers, as they're being typed: each a name and a value. */
+class HeaderFields(rows: List<Pair<String, String>>) {
+    val rows: SnapshotStateList<Pair<String, String>> = rows.toMutableStateList()
 
-/** The Cloudflare Access token and any other headers, as they're being typed. */
-class HeaderFields(id: String, secret: String, others: List<Pair<String, String>>) {
-    var clientId by mutableStateOf(id)
-    var clientSecret by mutableStateOf(secret)
-    val others: SnapshotStateList<Pair<String, String>> = others.toMutableStateList()
+    fun toHeaders(): List<ServerHeader> =
+        rows.filter { (name, value) -> name.isNotBlank() || value.isNotBlank() }.map { (name, value) -> ServerHeader(name.trim(), bare(value, name.trim())) }
 
-    constructor(headers: List<ServerHeader>) : this(
-        headers.valueOf(CLIENT_ID),
-        headers.valueOf(CLIENT_SECRET),
-        headers.filterNot { it.isNamed(CLIENT_ID) || it.isNamed(CLIENT_SECRET) }.map { it.name to it.value },
-    )
+    val hasCloudflare get() = CLOUDFLARE.all { name -> rows.any { it.isNamed(name) } }
 
-    fun toHeaders(): List<ServerHeader> = buildList {
-        bare(clientId, CLIENT_ID).takeIf { it.isNotEmpty() }?.let { add(ServerHeader(CLIENT_ID, it)) }
-        bare(clientSecret, CLIENT_SECRET).takeIf { it.isNotEmpty() }?.let { add(ServerHeader(CLIENT_SECRET, it)) }
-        others.forEach { (name, value) -> if (name.isNotBlank() || value.isNotBlank()) add(ServerHeader(name, value)) }
+    /** Adds the two headers Cloudflare Access asks for, ready for their values. */
+    fun addCloudflare() {
+        rows.removeAll { it.first.isBlank() && it.second.isBlank() }
+        CLOUDFLARE.forEach { name -> if (rows.none { it.isNamed(name) }) rows.add(name to "") }
     }
 
     /** Fills in the headers from text with one "Name: value" on each line, and leaves other lines out. Returns how many it found. */
@@ -53,44 +47,42 @@ class HeaderFields(id: String, secret: String, others: List<Pair<String, String>
             // A web address isn't a header.
             if (value.startsWith("//")) null else name to value
         }
-        for ((name, value) in found) when {
-            name.equals(CLIENT_ID, ignoreCase = true) -> clientId = value
-            name.equals(CLIENT_SECRET, ignoreCase = true) -> clientSecret = value
-            else -> {
-                val i = others.indexOfFirst { it.first.trim().equals(name, ignoreCase = true) }
-                if (i >= 0) others[i] = name to value else others.add(name to value)
-            }
+        for (header in found) {
+            val i = rows.indexOfFirst { it.isNamed(header.first) }
+            if (i >= 0) rows[i] = header else rows.add(header)
         }
         return found.size
     }
 
     companion object {
+        private val CLOUDFLARE = listOf("CF-Access-Client-Id", "CF-Access-Client-Secret")
         private val HEADER_LINE = Regex("([A-Za-z0-9!#$%&'*+.^_`|~-]+)\\s*:\\s*(\\S.*)")
 
         /** Cloudflare's copy button puts the header's name in front of the value. */
         private fun bare(typed: String, name: String) = typed.trim().let {
-            if (it.startsWith("$name:", ignoreCase = true)) it.substring(name.length + 1).trim() else it
+            if (name.isNotEmpty() && it.startsWith("$name:", ignoreCase = true)) it.substring(name.length + 1).trim() else it
         }
 
-        private fun ServerHeader.isNamed(other: String) = name.equals(other, ignoreCase = true)
-        private fun List<ServerHeader>.valueOf(name: String) = firstOrNull { it.isNamed(name) }?.value.orEmpty()
+        private fun Pair<String, String>.isNamed(name: String) = first.trim().equals(name, ignoreCase = true)
 
         val Saver = listSaver<HeaderFields, String>(
-            save = { f -> listOf(f.clientId, f.clientSecret) + f.others.flatMap { listOf(it.first, it.second) } },
-            restore = { l -> HeaderFields(l[0], l[1], l.drop(2).chunked(2).map { it[0] to it[1] }) },
+            save = { f -> f.rows.flatMap { listOf(it.first, it.second) } },
+            restore = { l -> HeaderFields(l.chunked(2).map { it[0] to it[1] }) },
         )
     }
 }
 
 @Composable
 fun rememberHeaderFields(headers: List<ServerHeader>): HeaderFields =
-    rememberSaveable(saver = HeaderFields.Saver) { HeaderFields(headers) }
+    rememberSaveable(saver = HeaderFields.Saver) { HeaderFields(headers.map { it.name to it.value }) }
 
 @Composable
 fun HeaderForm(fields: HeaderFields) {
     val context = LocalContext.current
     var pasted by remember { mutableStateOf<Int?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Extra headers", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+        Text("Sent with every request to this server. If it has a home address too, they only go to the other one.", style = MaterialTheme.typography.bodySmall)
         Text("Type the headers in, or copy them from a note with one on each line, like “Name: value”, and paste them all at once.", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = {
             val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
@@ -110,27 +102,27 @@ fun HeaderForm(fields: HeaderFields) {
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
-        Text("Cloudflare Access", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
-        Text(
-            "For a server behind Cloudflare Access. Make a service token in Cloudflare Zero Trust, and allow it with a Service Auth policy.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Field("Client ID", fields.clientId) { fields.clientId = it }
-        Field("Client Secret", fields.clientSecret, secret = true) { fields.clientSecret = it }
-        Text("Other headers", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
-        Text("Sent with every request to this server.", style = MaterialTheme.typography.bodySmall)
-        fields.others.forEachIndexed { i, (name, value) ->
+        fields.rows.forEachIndexed { i, (name, value) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Field("Header name", name) { fields.others[i] = it to value }
-                    Field("Value", value) { fields.others[i] = name to it }
+                    Field("Header ${i + 1} name", name) { fields.rows[i] = it to value }
+                    Field("Header ${i + 1} value", value, secret = name.contains("secret", ignoreCase = true)) { fields.rows[i] = name to it }
                 }
-                IconButton(onClick = { fields.others.removeAt(i) }) { Icon(Icons.Default.Delete, "Remove header ${i + 1}") }
+                IconButton(onClick = { fields.rows.removeAt(i) }) { Icon(Icons.Default.Delete, "Remove header ${i + 1}") }
             }
         }
-        TextButton(onClick = { fields.others.add("" to "") }) {
+        TextButton(onClick = { fields.rows.add("" to "") }) {
             Icon(Icons.Default.Add, contentDescription = null)
             Text("Add header", Modifier.padding(start = 6.dp))
+        }
+        Text("Cloudflare Access", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+        Text(
+            "For a server behind Cloudflare Access. Make a service token in Cloudflare Zero Trust, allow it with a Service Auth policy, and put its Client ID and Client Secret in as the values of two headers.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (!fields.hasCloudflare) TextButton(onClick = fields::addCloudflare) {
+            Icon(Icons.Default.Add, contentDescription = null)
+            Text("Add the two Cloudflare headers", Modifier.padding(start = 6.dp))
         }
     }
 }
@@ -145,18 +137,5 @@ private fun Field(label: String, value: String, secret: Boolean = false, onChang
         singleLine = true,
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
         modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-/** Changes the headers of a server that's already signed in. */
-@Composable
-fun HeaderDialog(headers: List<ServerHeader>, onSave: (List<ServerHeader>) -> Unit, onDone: () -> Unit) {
-    val fields = rememberHeaderFields(headers)
-    AlertDialog(
-        onDismissRequest = onDone,
-        title = { Text("Connection settings") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) { HeaderForm(fields) } },
-        confirmButton = { TextButton(onClick = { onDone(); onSave(fields.toHeaders()) }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDone) { Text("Cancel") } },
     )
 }

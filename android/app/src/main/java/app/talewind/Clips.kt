@@ -2,6 +2,7 @@ package app.talewind
 
 import android.content.ClipData
 import android.content.Context
+import android.net.Uri
 import android.content.Intent
 import android.media.MediaPlayer
 import androidx.annotation.OptIn
@@ -67,9 +68,11 @@ private class ServerOrWeb(private val context: Context, private val server: Data
 
     override fun open(spec: DataSpec): Long {
         // Runs on a loading thread for every connection, so a long book outlives its hourly tokens.
-        val headers = context.talewind.servers.headersFor(spec.uri.toString())
+        val servers = context.talewind.servers
+        val url = servers.currentUrl(spec.uri.toString())
+        val headers = servers.headersFor(url)
         used = if (headers.isEmpty()) web else server
-        return used.open(if (headers.isEmpty()) spec else spec.withAdditionalHeaders(headers))
+        return used.open(if (headers.isEmpty()) spec else spec.withUri(Uri.parse(url)).withAdditionalHeaders(headers))
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int) = used.read(buffer, offset, length)

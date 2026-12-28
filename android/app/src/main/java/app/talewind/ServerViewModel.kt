@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.talewind_core.AddressCheck
 import uniffi.talewind_core.CodeSignIn
 import uniffi.talewind_core.ServerClient
 import uniffi.talewind_core.ServerException
@@ -29,7 +30,10 @@ data class ServerUi(
     val kind: ServerKind,
     /** The sign-in form shows while this is false. */
     val signedIn: Boolean = false,
+    /** The address in use. */
     val server: String = "",
+    /** All of them, the preferred one first. */
+    val addresses: List<String> = emptyList(),
     val username: String = "",
     val headers: List<ServerHeader> = emptyList(),
     /** The code to enter elsewhere, while signing in that way. */
@@ -38,6 +42,10 @@ data class ServerUi(
     val error: String? = null,
     /** The error is about the Cloudflare Access settings. */
     val blockedByCloudflare: Boolean = false,
+    /** While the connection settings are open. */
+    val editing: Boolean = false,
+    /** What came of trying the addresses, if they can't all be used. */
+    val checks: List<AddressCheck>? = null,
     val libraries: List<ServerLibrary> = emptyList(),
     val libraryId: String? = null,
     val hasSeries: Boolean = false,
@@ -72,7 +80,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     private fun uiFor(kind: ServerKind): ServerUi {
         val s = servers.session(kind)
         val client = servers.client(kind)
-        return ServerUi(kind, client != null, s?.serverUrl.orEmpty(), s?.username.orEmpty(), s?.headers.orEmpty(), hasSeries = client?.hasSeries() == true)
+        return ServerUi(kind, client != null, s?.serverUrl.orEmpty(), s?.addresses.orEmpty(), s?.username.orEmpty(), s?.headers.orEmpty(), hasSeries = client?.hasSeries() == true)
     }
 
     fun show(kind: ServerKind) {
@@ -83,18 +91,18 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         open()
     }
 
-    fun signIn(server: String, username: String, password: String, headers: List<ServerHeader>, onSignedIn: () -> Unit) {
+    fun signIn(addresses: List<String>, username: String, password: String, headers: List<ServerHeader>, onSignedIn: () -> Unit) {
         val kind = _ui.value.kind
         run {
-            finish(withContext(Dispatchers.IO) { serverSignIn(kind, server, username, password, headers, servers.deviceId) }, onSignedIn)
+            finish(withContext(Dispatchers.IO) { serverSignIn(kind, addresses, username, password, headers, servers.deviceId) }, onSignedIn)
         }
     }
 
     /** Signs in with a code that's entered on Plex's website or in Jellyfin. */
-    fun signInWithCode(server: String, headers: List<ServerHeader>, onSignedIn: () -> Unit) {
+    fun signInWithCode(addresses: List<String>, headers: List<ServerHeader>, onSignedIn: () -> Unit) {
         val kind = _ui.value.kind
         run {
-            val signIn = withContext(Dispatchers.IO) { CodeSignIn.start(kind, server, headers, servers.deviceId) }
+            val signIn = withContext(Dispatchers.IO) { CodeSignIn.start(kind, addresses, headers, servers.deviceId) }
             _ui.update { it.copy(code = signIn.code()) }
             while (true) {
                 delay(2000)
@@ -122,11 +130,37 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         loadLibraries()
     }
 
-    /** Changes the headers of the server that's signed in. */
-    fun setHeaders(headers: List<ServerHeader>) {
+    fun editConnection() {
+        loading?.cancel()
+        val now = uiFor(_ui.value.kind)
+        _ui.update { it.copy(server = now.server, addresses = now.addresses, headers = now.headers, editing = true, checks = null, error = null, blockedByCloudflare = false) }
+    }
+
+    /** Leaves the connection as it was. */
+    fun stopEditing() {
+        _ui.update { it.copy(editing = false, checks = null) }
+        // Opening the settings cleared the error, if there was one.
+        if (_ui.value.run { libraryId == null || items.isEmpty() && groups.isEmpty() }) retry()
+    }
+
+    /** What was tried is about something else than what's typed now. */
+    fun connectionTyped() = _ui.update { it.copy(checks = null, error = null) }
+
+    /**
+     * Changes the addresses and headers of the server that's signed in, after trying them. If one can't be
+     * used, that's shown first, and pressing save again keeps it: a home address doesn't answer elsewhere.
+     */
+    fun saveConnection(addresses: List<String>, headers: List<ServerHeader>) {
+        val tried = _ui.value.checks
         run {
-            call { it.setHeaders(headers) }
-            _ui.update { it.copy(headers = servers.session(it.kind)?.headers.orEmpty()) }
+            // Plex knows its server's addresses itself.
+            val checks = tried ?: if (_ui.value.kind == ServerKind.PLEX) emptyList() else call { it.checkAddresses(addresses, headers) }
+            if (tried == null && checks.any { it.problem != null }) {
+                _ui.update { it.copy(checks = checks) }
+                return@run
+            }
+            call { it.setConnection(checks, headers) }
+            _ui.update { it.copy(editing = false, checks = null) }
             loadLibraries()
         }
     }
@@ -134,6 +168,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     fun signOut() {
         val kind = _ui.value.kind
         val client = servers.client(kind) ?: return
+        val (addresses, headers) = uiFor(kind).run { addresses to headers }
         searching?.cancel()
         run {
             withContext(Dispatchers.IO) {
@@ -143,7 +178,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
                 servers.signedOut(kind)
                 lib.clearPendingSync(kind)
             }
-            _ui.value = ServerUi(kind, server = client.serverUrl())
+            _ui.value = ServerUi(kind, server = client.serverUrl(), addresses = addresses, headers = headers)
         }
     }
 
