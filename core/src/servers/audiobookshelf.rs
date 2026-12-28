@@ -13,11 +13,17 @@ fn bad() -> ServerError {
     ServerError::BadResponse { kind: ServerKind::Audiobookshelf.name() }
 }
 
-pub(super) fn sign_in(mut door: Door, username: &str, password: &str) -> Result<ServerSession> {
-    let status = door.probe("/status")?;
+/// What the server says about itself.
+pub(super) fn probe(door: &mut Door, timeout: Duration) -> Result<Value> {
+    let status = door.fetch("/status", timeout)?;
     if status.get("isInit").is_none() {
         return Err(ServerError::WrongServer { kind: door.kind.name() });
     }
+    Ok(status)
+}
+
+pub(super) fn sign_in(mut door: Door, username: &str, password: &str) -> Result<ServerSession> {
+    let status = probe(&mut door, TIMEOUT)?;
     let methods = status["authMethods"].as_array().map(Vec::as_slice).unwrap_or_default();
     if !methods.is_empty() && !methods.iter().any(|m| m == "local") {
         return Err(ServerError::PasswordSignInDisabled);
@@ -54,7 +60,7 @@ pub(super) fn refresh(c: &ServerClient, s: &ServerSession) -> Result<(String, Op
     let expired = || ServerError::SessionExpired { kind: c.kind.name() };
     let old = s.refresh_token.clone().ok_or_else(expired)?;
     let url = format!("{}/auth/refresh", s.server_url);
-    let reply = exchange(&c.agent, c.kind, Method::POST, &url, &s.headers, &[("x-refresh-token", old)], None, TIMEOUT)?;
+    let reply = exchange(&c.agent(), c.kind, Method::POST, &url, s.extra(&s.server_url), &[("x-refresh-token", old)], None, TIMEOUT)?;
     match reply.status.as_u16() {
         200..=299 => {}
         401 => return Err(expired()),
@@ -68,7 +74,7 @@ pub(super) fn sign_out(c: &ServerClient) -> Result<()> {
     let s = c.session.lock().unwrap().clone();
     let mut own = own_headers(&s);
     own.extend(s.refresh_token.clone().map(|r| ("x-refresh-token", r)));
-    exchange(&c.agent, c.kind, Method::POST, &format!("{}/logout", s.server_url), &s.headers, &own, None, TIMEOUT).map(|_| ())
+    exchange(&c.agent(), c.kind, Method::POST, &format!("{}/logout", s.server_url), s.extra(&s.server_url), &own, None, TIMEOUT).map(|_| ())
 }
 
 pub(super) fn libraries(c: &ServerClient) -> Result<Vec<ServerLibrary>> {

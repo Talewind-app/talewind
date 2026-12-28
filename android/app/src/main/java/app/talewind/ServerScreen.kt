@@ -21,10 +21,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,7 +37,9 @@ import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -61,7 +63,6 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
     // The library's number for each of this server's books that's already in it.
     val library = remember(changes, ui.kind) { app.library.books().filter { it.server == ui.kind }.associate { it.remoteItem to it.id } }
     var confirmSignOut by remember { mutableStateOf(false) }
-    var editHeaders by remember { mutableStateOf(false) }
     val group = ui.group
     val back = if (group != null) servers::closeGroup else onBack
     BackHandler(onBack = back)
@@ -78,7 +79,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
                 actions = {
                     SyncButton(player)
                     if (ui.signedIn) {
-                        IconButton(onClick = { editHeaders = true }) { Icon(Icons.Default.Security, "Cloudflare and connection settings") }
+                        IconButton(onClick = servers::editConnection) { Icon(Icons.Default.Edit, "Connection settings") }
                         IconButton(onClick = { confirmSignOut = true }) { Icon(Icons.AutoMirrored.Filled.Logout, "Sign out") }
                     }
                 },
@@ -109,7 +110,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
             }
         }
     }
-    if (editHeaders) HeaderDialog(ui.headers, onSave = servers::setHeaders, onDone = { editHeaders = false })
+    if (ui.editing) ConnectionDialog(ui, servers)
     if (confirmSignOut) {
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
@@ -123,19 +124,25 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
 
 @Composable
 private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () -> Unit) {
-    var server by rememberSaveable { mutableStateOf(ui.server) }
+    var server by rememberSaveable { mutableStateOf(ui.addresses.firstOrNull() ?: ui.server) }
+    var second by rememberSaveable { mutableStateOf(ui.addresses.drop(1).firstOrNull().orEmpty()) }
     var username by rememberSaveable { mutableStateOf(ui.username) }
     var password by remember { mutableStateOf("") }
     val headers = rememberHeaderFields(ui.headers)
     var showHeaders by rememberSaveable { mutableStateOf(ui.headers.isNotEmpty()) }
-    LaunchedEffect(ui.blockedByCloudflare) { if (ui.blockedByCloudflare) showHeaders = true }
+    LaunchedEffect(ui.blockedByCloudflare) {
+        if (ui.blockedByCloudflare) {
+            showHeaders = true
+            headers.addCloudflare()
+        }
+    }
     val plex = ui.kind == ServerKind.PLEX
     val ready = !ui.busy && server.isNotBlank() && username.isNotBlank()
     // The phone's password manager offers to save the password once the server has accepted it, and at no other time.
     val autofill = LocalAutofillManager.current
     DisposableEffect(autofill) { onDispose { autofill?.cancel() } }
-    val submit = { servers.signIn(server, username.trim(), password, headers.toHeaders()) { autofill?.commit(); onSignedIn() } }
-    val useCode = { autofill?.cancel(); servers.signInWithCode(server, headers.toHeaders(), onSignedIn) }
+    val submit = { servers.signIn(listOf(server, second), username.trim(), password, headers.toHeaders()) { autofill?.commit(); onSignedIn() } }
+    val useCode = { autofill?.cancel(); servers.signInWithCode(listOf(server, second), headers.toHeaders(), onSignedIn) }
     Column(
         Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -148,24 +155,9 @@ private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () ->
             if (plex) "Sign in with your Plex account. Talewind finds your server by itself. Audiobooks are read from Plex's music libraries, and Plex only keeps your place in ones with “Store track progress” turned on."
             else "Sign in with the same address, username and password you use in the browser.",
         )
-        OutlinedTextField(
-            value = server,
-            onValueChange = { server = it },
-            label = { Text(if (plex) "Server address (optional)" else "Server address") },
-            placeholder = {
-                Text(
-                    when (ui.kind) {
-                        ServerKind.AUDIOBOOKSHELF -> "192.168.1.10:13378"
-                        ServerKind.JELLYFIN -> "192.168.1.10:8096"
-                        ServerKind.PLEX -> "192.168.1.10:32400"
-                    },
-                )
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = if (plex) ImeAction.Done else ImeAction.Next),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        AddressField(ui.kind, server, first = true, last = plex) { server = it }
         if (!plex) {
+            AddressField(ui.kind, second, first = false) { second = it }
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it },
@@ -194,6 +186,70 @@ private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () ->
         }
         if (showHeaders) HeaderForm(headers)
     }
+}
+
+@Composable
+private fun AddressField(kind: ServerKind, value: String, first: Boolean, last: Boolean = false, problem: String? = null, onChange: (String) -> Unit) {
+    val port = when (kind) {
+        ServerKind.AUDIOBOOKSHELF -> 13378
+        ServerKind.JELLYFIN -> 8096
+        ServerKind.PLEX -> 32400
+    }
+    val hint = if (first) null else "If the server has one address at home and another for when you're out, put the home address first. Talewind switches by itself."
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(if (!first) "Second address (optional)" else if (kind == ServerKind.PLEX) "Server address (optional)" else "Server address") },
+        placeholder = { Text(if (first) "192.168.1.10:$port" else "books.example.com") },
+        supportingText = (problem ?: hint)?.let { { Text(it) } },
+        isError = problem != null,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = if (last) ImeAction.Done else ImeAction.Next),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+/** Changes the addresses and headers of a server that's already signed in. */
+@Composable
+private fun ConnectionDialog(ui: ServerUi, servers: ServerViewModel) {
+    var server by rememberSaveable { mutableStateOf(ui.addresses.firstOrNull() ?: ui.server) }
+    var second by rememberSaveable { mutableStateOf(ui.addresses.drop(1).firstOrNull().orEmpty()) }
+    val headers = rememberHeaderFields(ui.headers)
+    val typed = listOf(server, second).filter { it.isNotBlank() }
+    LaunchedEffect(typed, headers.toHeaders()) { if (ui.checks != null || ui.error != null) servers.connectionTyped() }
+    fun problem(address: String) = ui.checks?.getOrNull(typed.indexOf(address))?.problem
+    AlertDialog(
+        onDismissRequest = servers::stopEditing,
+        title = { Text("Connection settings") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (ui.kind != ServerKind.PLEX) {
+                    AddressField(ui.kind, server, first = true, problem = problem(server)) { server = it }
+                    AddressField(ui.kind, second, first = false, problem = problem(second)) { second = it }
+                }
+                if (ui.checks != null) {
+                    Text(
+                        "An address that only works at home, or only when you're out, is fine to save.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                HeaderForm(headers)
+            }
+        },
+        confirmButton = {
+            // Under the fields it could be out of sight.
+            Column(horizontalAlignment = Alignment.End) {
+                ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+                Row {
+                    TextButton(onClick = servers::stopEditing) { Text("Cancel") }
+                    TextButton(onClick = { servers.saveConnection(typed, headers.toHeaders()) }, enabled = !ui.busy && (typed.isNotEmpty() || ui.kind == ServerKind.PLEX)) {
+                        Text(if (ui.busy) "Checking…" else if (ui.checks != null) "Save anyway" else "Save")
+                    }
+                }
+            }
+        },
+    )
 }
 
 /** The code to enter elsewhere. The screen moves on by itself once that's done. */
@@ -227,6 +283,7 @@ private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -
     ui.error?.let {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+            TextButton(onClick = servers::editConnection) { Text("Edit") }
             TextButton(onClick = servers::retry) { Text("Try again") }
         }
     }

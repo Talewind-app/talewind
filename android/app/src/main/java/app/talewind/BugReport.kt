@@ -90,7 +90,7 @@ class BugReport(private val app: TalewindApp) {
             val session = app.servers.session(kind)
             val own = books[kind].orEmpty()
             val synced = own.mapNotNull { it.lastSyncedAt }.maxOrNull()?.let { time(it * 1000) }
-            "${kind.label}: ${session?.serverUrl?.substringBefore(':')}, ${session?.headers?.size} extra headers, ${own.size} books, " +
+            "${kind.label}: ${session?.serverUrl?.substringBefore(':')}, ${session?.addresses?.size} addresses, ${session?.headers?.size} extra headers, ${own.size} books, " +
                 "${own.count { it.syncPending }} waiting to sync, last synced $synced"
         }
         val clouds = app.clouds.accounts.value.keys.map { "${it.label}: signed in" }
@@ -145,7 +145,7 @@ class BugReport(private val app: TalewindApp) {
     /** What only this phone knows to be private. */
     private fun secrets(): List<String> {
         val servers = app.servers.clients.value.keys.mapNotNull(app.servers::session).flatMap { s ->
-            val hosts = (s.otherUrls + s.serverUrl).mapNotNull { Uri.parse(it).host }
+            val hosts = (s.addresses + s.serverUrl).mapNotNull { Uri.parse(it).host }
             hosts + s.username + s.userId + s.accessToken + listOfNotNull(s.serverId, s.refreshToken) + s.headers.map { it.value }
         }
         return servers + app.clouds.accounts.value.values + listOfNotNull(app.hardcover.username.value)

@@ -14,6 +14,8 @@ struct Fake {
     legacy: bool,
     /// Turns away requests without a service token, as Cloudflare Access does.
     gated: bool,
+    /// Somebody else's server.
+    stranger: bool,
 }
 
 fn jwt(kind: &str, n: u32, exp: i64) -> String {
@@ -27,6 +29,9 @@ impl Fake {
 
     fn answer(&mut self, method: &str, path: &str, headers: &HashMap<String, String>, body: Value) -> (u16, Value) {
         self.requests.push(format!("{method} {path}"));
+        if self.stranger && headers.contains_key("x-refresh-token") {
+            return (401, Value::Null);
+        }
         let route = path.split('?').next().unwrap();
         if self.gated && headers.get("cf-access-client-id").map(String::as_str) != Some("id.access") {
             return (403, json!("Forbidden. You don't have permission to view this. Cloudflare Access"));
@@ -62,6 +67,7 @@ impl Fake {
         let book = json!({ "id": "b1", "mediaType": "book", "media": { "duration": 100.0, "metadata": { "title": "Dune", "authorName": "Frank Herbert" } } });
         let ebook = json!({ "id": "e1", "mediaType": "book", "media": { "duration": 0, "metadata": { "title": "Ebook" } } });
         match (method, route) {
+            ("GET", "/api/me") => (200, json!({ "id": if self.stranger { "u2" } else { "u1" } })),
             ("GET", "/api/libraries") => (200, json!({ "libraries": [
                 { "id": "l1", "name": "Books", "mediaType": "book" }, { "id": "l2", "name": "Pods", "mediaType": "podcast" }] })),
             // "au 1" and "s1" in base64.
@@ -144,7 +150,7 @@ impl ServerSessionStore for Saved {
 }
 
 fn abs(url: String, user: &str, password: &str) -> Result<ServerSession> {
-    server_sign_in(ServerKind::Audiobookshelf, url, user.into(), password.into(), vec![], "device".into())
+    server_sign_in(ServerKind::Audiobookshelf, vec![url], user.into(), password.into(), vec![], "device".into())
 }
 
 fn sign_in(fake: Fake) -> (ServerClient, Arc<Mutex<Fake>>, Arc<Saved>) {
@@ -339,7 +345,7 @@ fn passes_cloudflare_access_with_its_headers() {
     let (url, _) = serve(Fake { gated: true, ..Default::default() });
     assert!(matches!(abs(url.clone(), "reader", "right"), Err(ServerError::CloudflareAccess)));
     let headers = vec![header(" CF-Access-Client-Id ", "id.access"), header("", ""), header("CF-Access-Client-Secret", "s")];
-    let session = server_sign_in(ServerKind::Audiobookshelf, url.clone(), "reader".into(), "right".into(), headers, "d".into()).ok().unwrap();
+    let session = server_sign_in(ServerKind::Audiobookshelf, vec![url.clone()], "reader".into(), "right".into(), headers, "d".into()).ok().unwrap();
     let saved = Arc::new(Saved::default());
     let c = ServerClient::new(session, saved.clone());
     c.libraries().unwrap();
@@ -348,9 +354,114 @@ fn passes_cloudflare_access_with_its_headers() {
     // Refreshing the token goes through the same gate.
     c.session.lock().unwrap().access_token = "revoked".into();
     c.libraries().unwrap();
-    c.set_headers(vec![]).unwrap();
+    c.set_connection(vec![], vec![]).unwrap();
     assert!(saved.0.lock().unwrap().last().unwrap().headers.is_empty());
     assert!(matches!(c.libraries(), Err(ServerError::CloudflareAccess)));
+}
+
+/// Takes connections and never answers.
+fn silent() -> String {
+    let listener = Box::leak(Box::new(TcpListener::bind("127.0.0.1:0").unwrap()));
+    format!("http://{}", listener.local_addr().unwrap())
+}
+
+#[test]
+fn uses_the_preferred_address_that_answers() {
+    let (home, fake) = serve(Fake::default());
+    let away = home.replace("127.0.0.1", "localhost");
+    let sign_in = |addresses: Vec<String>| server_sign_in(ServerKind::Audiobookshelf, addresses, "reader".into(), "right".into(), vec![], "d".into()).ok().unwrap();
+    assert_eq!(sign_in(vec!["127.0.0.1:1".into(), home.clone()]).server_url, home);
+    let session = sign_in(vec![home.clone(), " ".into(), away.clone()]);
+    assert_eq!((&session.server_url, &session.addresses), (&home, &vec![home.clone(), away.clone()]));
+
+    // Away: the home address is dead, for renewing the token too.
+    let dead = "http://127.0.0.1:1".to_owned();
+    let saved = Arc::new(Saved::default());
+    let c = ServerClient::new(session, saved.clone());
+    {
+        let mut s = c.session.lock().unwrap();
+        (s.server_url, s.addresses) = (dead.clone(), vec![dead.clone(), away.clone()]);
+        s.access_token = jwt("access", 0, now_secs() + 30);
+    }
+    assert_eq!(c.current_url(format!("{away}/x")), format!("{dead}/x"));
+    c.libraries().unwrap();
+    assert_eq!((c.server_url(), &saved.0.lock().unwrap()[0].server_url), (away.clone(), &away));
+    assert_eq!(c.current_url(format!("{dead}/api/x")), format!("{away}/api/x"));
+    assert_eq!(c.current_url("http://127.0.0.1:12/x".into()), "http://127.0.0.1:12/x");
+
+    // Home again. An address that hangs doesn't hold up the one that answers for long.
+    c.session.lock().unwrap().addresses = vec![home.clone(), away.clone()];
+    c.find_address();
+    assert_eq!(c.server_url(), home);
+    let hangs = silent();
+    {
+        let mut s = c.session.lock().unwrap();
+        (s.server_url, s.addresses) = (hangs.clone(), vec![hangs, away.clone()]);
+    }
+    let asked = Instant::now();
+    c.find_address();
+    assert!(c.server_url() == away && asked.elapsed() < Duration::from_secs(3));
+    assert!(!fake.lock().unwrap().requests.is_empty());
+}
+
+#[test]
+fn never_moves_to_somebody_elses_server() {
+    let (c, _, _) = sign_in(Fake::default());
+    let own = c.server_url();
+    let (other, _) = serve(Fake { stranger: true, ..Default::default() });
+    c.session.lock().unwrap().addresses = vec![other.clone(), own.clone()];
+    c.find_address();
+    assert_eq!(c.server_url(), own);
+
+    // An expired token can't tell whose server it is, but renewing it can.
+    {
+        let mut s = c.session.lock().unwrap();
+        (s.server_url, s.access_token) = (other.clone(), jwt("access", 0, now_secs() - 30));
+    }
+    c.libraries().unwrap();
+    assert_eq!(c.server_url(), own);
+
+    // The reason that can be put right is told, rather than that nothing answers.
+    {
+        let mut s = c.session.lock().unwrap();
+        let dead = "http://127.0.0.1:1".to_owned();
+        (s.server_url, s.addresses) = (dead.clone(), vec![dead, serve(Fake { gated: true, ..Default::default() }).0]);
+    }
+    assert!(matches!(c.libraries(), Err(ServerError::CloudflareAccess)));
+}
+
+#[test]
+fn checks_addresses_before_they_are_saved() {
+    let (c, _, saved) = sign_in(Fake::default());
+    let home = c.server_url();
+    let (gated, _) = serve(Fake { gated: true, ..Default::default() });
+    let (other, _) = serve(Fake { rotation: 7, ..Default::default() });
+    let checks = c.check_addresses(vec![home.clone(), "127.0.0.1:1".into(), gated, other], vec![]).unwrap();
+    let problems: Vec<_> = checks.iter().map(|k| k.problem.as_deref().unwrap_or("fine").split(' ').next().unwrap()).collect();
+    assert_eq!(problems, ["fine", "Can't", "Cloudflare", "This"]);
+    assert!(matches!(c.check_addresses(vec!["".into()], vec![]), Err(ServerError::InvalidAddress)));
+    assert!(saved.0.lock().unwrap().is_empty());
+
+    c.set_connection(vec![checks[1].clone(), checks[0].clone()], vec![header("X-A", "1")]).unwrap();
+    let s = saved.0.lock().unwrap().last().cloned().unwrap();
+    assert!(s.server_url == home && s.addresses == ["http://127.0.0.1:1".to_owned(), home] && s.headers.len() == 1);
+}
+
+#[test]
+fn headers_stay_off_the_home_address_when_there_is_an_outside_one() {
+    let (c, _, _) = sign_in(Fake::default());
+    let mut s = c.session();
+    s.headers = vec![header("X-A", "1")];
+    let home = s.server_url.clone();
+    assert_eq!(s.extra(&home).len(), 1);
+    s.addresses.push("https://books.example.com".into());
+    assert_eq!((s.extra(&home).len(), s.extra("https://books.example.com").len()), (0, 1));
+
+    let outside = "http://books.invalid".to_owned();
+    let (door, _) = find_door(ServerKind::Audiobookshelf, &[home.clone(), outside.clone()], s.headers.clone(), "d").ok().unwrap();
+    assert!(door.base == home && door.headers.is_empty());
+    let session = server_sign_in(ServerKind::Audiobookshelf, vec![home, outside], "reader".into(), "right".into(), s.headers, "d".into()).ok().unwrap();
+    assert_eq!(session.headers.len(), 1);
 }
 
 #[test]
