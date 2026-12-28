@@ -14,6 +14,8 @@ struct Fake {
     legacy: bool,
     /// Turns away requests without a service token, as Cloudflare Access does.
     gated: bool,
+    /// Somebody else's server.
+    stranger: bool,
 }
 
 fn jwt(kind: &str, n: u32, exp: i64) -> String {
@@ -27,6 +29,9 @@ impl Fake {
 
     fn answer(&mut self, method: &str, path: &str, headers: &HashMap<String, String>, body: Value) -> (u16, Value) {
         self.requests.push(format!("{method} {path}"));
+        if self.stranger && headers.contains_key("x-refresh-token") {
+            return (401, Value::Null);
+        }
         let route = path.split('?').next().unwrap();
         if self.gated && headers.get("cf-access-client-id").map(String::as_str) != Some("id.access") {
             return (403, json!("Forbidden. You don't have permission to view this. Cloudflare Access"));
@@ -62,7 +67,7 @@ impl Fake {
         let book = json!({ "id": "b1", "mediaType": "book", "media": { "duration": 100.0, "metadata": { "title": "Dune", "authorName": "Frank Herbert" } } });
         let ebook = json!({ "id": "e1", "mediaType": "book", "media": { "duration": 0, "metadata": { "title": "Ebook" } } });
         match (method, route) {
-            ("GET", "/api/me") => (200, json!({ "id": "u1" })),
+            ("GET", "/api/me") => (200, json!({ "id": if self.stranger { "u2" } else { "u1" } })),
             ("GET", "/api/libraries") => (200, json!({ "libraries": [
                 { "id": "l1", "name": "Books", "mediaType": "book" }, { "id": "l2", "name": "Pods", "mediaType": "podcast" }] })),
             // "au 1" and "s1" in base64.
@@ -400,6 +405,32 @@ fn uses_the_preferred_address_that_answers() {
 }
 
 #[test]
+fn never_moves_to_somebody_elses_server() {
+    let (c, _, _) = sign_in(Fake::default());
+    let own = c.server_url();
+    let (other, _) = serve(Fake { stranger: true, ..Default::default() });
+    c.session.lock().unwrap().addresses = vec![other.clone(), own.clone()];
+    c.find_address();
+    assert_eq!(c.server_url(), own);
+
+    // An expired token can't tell whose server it is, but renewing it can.
+    {
+        let mut s = c.session.lock().unwrap();
+        (s.server_url, s.access_token) = (other.clone(), jwt("access", 0, now_secs() - 30));
+    }
+    c.libraries().unwrap();
+    assert_eq!(c.server_url(), own);
+
+    // The reason that can be put right is told, rather than that nothing answers.
+    {
+        let mut s = c.session.lock().unwrap();
+        let dead = "http://127.0.0.1:1".to_owned();
+        (s.server_url, s.addresses) = (dead.clone(), vec![dead, serve(Fake { gated: true, ..Default::default() }).0]);
+    }
+    assert!(matches!(c.libraries(), Err(ServerError::CloudflareAccess)));
+}
+
+#[test]
 fn checks_addresses_before_they_are_saved() {
     let (c, _, saved) = sign_in(Fake::default());
     let home = c.server_url();
@@ -425,6 +456,12 @@ fn headers_stay_off_the_home_address_when_there_is_an_outside_one() {
     assert_eq!(s.extra(&home).len(), 1);
     s.addresses.push("https://books.example.com".into());
     assert_eq!((s.extra(&home).len(), s.extra("https://books.example.com").len()), (0, 1));
+
+    let outside = "http://books.invalid".to_owned();
+    let (door, _) = find_door(ServerKind::Audiobookshelf, &[home.clone(), outside.clone()], s.headers.clone(), "d").ok().unwrap();
+    assert!(door.base == home && door.headers.is_empty());
+    let session = server_sign_in(ServerKind::Audiobookshelf, vec![home, outside], "reader".into(), "right".into(), s.headers, "d".into()).ok().unwrap();
+    assert_eq!(session.headers.len(), 1);
 }
 
 #[test]

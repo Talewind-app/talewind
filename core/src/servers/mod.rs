@@ -284,7 +284,7 @@ impl Door {
 }
 
 /// The door that opens, for a server with one or more addresses, and all the addresses. With several,
-/// the first that answers is used.
+/// the first that answers is used, and the door only has the headers that are meant for its address.
 fn find_door(kind: ServerKind, addresses: &[String], headers: Vec<ServerHeader>, device_id: &str) -> Result<(Door, Vec<String>)> {
     let mut doors = Vec::new();
     for a in addresses.iter().filter(|a| !a.trim().is_empty()) {
@@ -308,12 +308,9 @@ fn find_door(kind: ServerKind, addresses: &[String], headers: Vec<ServerHeader>,
     let all = distinct(tried.iter().map(|(_, d)| d.base.clone()));
     // The address that only needs a fix says more than the one that's out of reach.
     let mut problem = None;
-    for (result, mut door) in tried {
+    for (result, door) in tried {
         match result {
-            Ok(()) => {
-                door.headers = clean_headers(headers)?;
-                return Ok((door, all));
-            }
+            Ok(()) => return Ok((door, all)),
             Err(e) if problem.is_none() || matches!(problem, Some(ServerError::Unreachable { .. })) => problem = Some(e),
             Err(_) => {}
         }
@@ -343,14 +340,20 @@ pub fn server_sign_in(
     headers: Vec<ServerHeader>,
     device_id: String,
 ) -> Result<ServerSession> {
-    let (door, all) = find_door(kind, &addresses, headers, &device_id)?;
-    let mut session = match kind {
+    let (door, all) = find_door(kind, &addresses, headers.clone(), &device_id)?;
+    let session = match kind {
         ServerKind::Audiobookshelf => audiobookshelf::sign_in(door, &username, &password),
         ServerKind::Jellyfin => jellyfin::sign_in(door, &username, &password),
         ServerKind::Plex => Err(ServerError::PasswordSignInDisabled),
     }?;
-    if all.len() > 1 {
-        session.addresses = all;
+    with_addresses(session, &all, headers)
+}
+
+/// The rest of what was filled in, for a session that only knows the door it came through.
+fn with_addresses(mut session: ServerSession, addresses: &[String], headers: Vec<ServerHeader>) -> Result<ServerSession> {
+    session.headers = clean_headers(headers)?;
+    if addresses.len() > 1 {
+        session.addresses = addresses.to_vec();
     }
     Ok(session)
 }
@@ -361,8 +364,8 @@ pub fn server_sign_in(
 pub struct CodeSignIn {
     code: String,
     pending: Pending,
-    /// When there's more than one.
     addresses: Vec<String>,
+    headers: Vec<ServerHeader>,
 }
 
 enum Pending {
@@ -378,18 +381,18 @@ impl CodeSignIn {
         let mut known = Vec::new();
         let (code, pending) = match kind {
             ServerKind::Jellyfin => {
-                let (door, all) = find_door(kind, &addresses, headers, &device_id)?;
+                let (door, all) = find_door(kind, &addresses, headers.clone(), &device_id)?;
                 known = all;
                 let (code, q) = jellyfin::QuickConnect::start(door)?;
                 (code, Pending::Jellyfin(q))
             }
             ServerKind::Plex => {
-                let (code, p) = plex::Pin::start(addresses.first().map_or("", String::as_str), clean_headers(headers)?, device_id)?;
+                let (code, p) = plex::Pin::start(addresses.first().map_or("", String::as_str), clean_headers(headers.clone())?, device_id)?;
                 (code, Pending::Plex(p))
             }
             ServerKind::Audiobookshelf => return Err(ServerError::CodeSignInDisabled),
         };
-        Ok(Self { code, pending, addresses: known })
+        Ok(Self { code, pending, addresses: known, headers })
     }
 
     pub fn code(&self) -> String {
@@ -399,12 +402,7 @@ impl CodeSignIn {
     /// Whether the code has been entered; ask every few seconds. `None` means not yet.
     pub fn poll(&self) -> Result<Option<ServerSession>> {
         match &self.pending {
-            Pending::Jellyfin(q) => Ok(q.poll()?.map(|mut s| {
-                if self.addresses.len() > 1 {
-                    s.addresses = self.addresses.clone();
-                }
-                s
-            })),
+            Pending::Jellyfin(q) => q.poll()?.map(|s| with_addresses(s, &self.addresses, self.headers.clone())).transpose(),
             Pending::Plex(p) => p.poll(),
         }
     }
@@ -412,7 +410,8 @@ impl CodeSignIn {
 
 #[derive(uniffi::Object)]
 pub struct ServerClient {
-    agent: Agent,
+    /// Replaced when the phone changes networks.
+    agent: Mutex<Agent>,
     kind: ServerKind,
     /// Only ever held for a moment: screens read the server's address from it.
     session: Mutex<ServerSession>,
@@ -434,7 +433,7 @@ pub struct ServerClient {
 impl ServerClient {
     #[uniffi::constructor]
     pub fn new(session: ServerSession, store: Arc<dyn ServerSessionStore>) -> Self {
-        Self { agent: agent(), kind: session.kind, session: Mutex::new(session), refreshing: Mutex::default(), saving: Mutex::default(), finding: Mutex::default(), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
+        Self { agent: Mutex::new(agent()), kind: session.kind, session: Mutex::new(session), refreshing: Mutex::default(), saving: Mutex::default(), finding: Mutex::default(), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
     }
 
     pub fn kind(&self) -> ServerKind {
@@ -458,7 +457,7 @@ impl ServerClient {
             .addresses
             .iter()
             .map(|a| {
-                let (agent, s, a) = (self.agent.clone(), s.clone(), a.clone());
+                let (agent, s, a) = (agent(), s.clone(), a.clone());
                 std::thread::spawn(move || {
                     let mut door = door_to(agent, &s, &a);
                     let problem = door.probe(FIND_TIMEOUT).and_then(|()| same_account(&door, &s)).err();
@@ -488,8 +487,10 @@ impl ServerClient {
     /// For when the phone changes networks: goes over to the preferred one of the server's addresses that
     /// answers. Nothing changes if none do.
     pub fn find_address(&self) {
+        // Connections kept from the old network would only hang.
+        *self.agent.lock().unwrap() = agent();
         let before = self.server_url();
-        self.move_address(&before, true);
+        let _ = self.move_address(&before, true);
     }
 
     /// `url` as it is on the address in use now, for a file that was looked up on another network.
@@ -712,9 +713,10 @@ impl ServerClient {
         if let Some((_, e)) = last_failure.as_ref().filter(|(at, _)| *at > asked) {
             return Err(e.clone());
         }
-        let (access, refresh) = audiobookshelf::refresh(self, &s).inspect_err(|e| *last_failure = Some((Instant::now(), e.clone())))?;
+        let (base, (access, refresh)) = self.refresh(s).inspect_err(|e| *last_failure = Some((Instant::now(), e.clone())))?;
         {
             let mut s = self.session.lock().unwrap();
+            s.server_url = base;
             s.access_token = access;
             if refresh.is_some() {
                 s.refresh_token = refresh;
@@ -722,6 +724,27 @@ impl ServerClient {
         }
         self.save_session();
         Ok(self.session())
+    }
+
+    /// New tokens, and the address they came from. A home address can belong to someone else's server on
+    /// another network, so being turned away at one address isn't the end if there are more.
+    fn refresh(&self, mut s: ServerSession) -> Result<(String, (String, Option<String>))> {
+        let turned_away = match audiobookshelf::refresh(self, &s) {
+            Err(e @ ServerError::SessionExpired { .. }) => e,
+            other => return other.map(|tokens| (s.server_url, tokens)),
+        };
+        let used = s.server_url.clone();
+        for base in s.addresses.clone().into_iter().filter(|a| *a != used) {
+            s.server_url = base;
+            if let Ok(tokens) = audiobookshelf::refresh(self, &s) {
+                return Ok((s.server_url, tokens));
+            }
+        }
+        Err(turned_away)
+    }
+
+    fn agent(&self) -> Agent {
+        self.agent.lock().unwrap().clone()
     }
 
     fn progress(&self, item_id: &str) -> Result<Option<RemoteProgress>> {
@@ -769,12 +792,15 @@ impl ServerClient {
             let tried = self.server_url();
             let sent = self.fresh_session().and_then(|s| {
                 let url = format!("{}{path}", s.server_url);
-                Ok((exchange(&self.agent, self.kind, method.clone(), &url, s.extra(&s.server_url), &own_headers(&s), body, timeout)?, s))
+                Ok((exchange(&self.agent(), self.kind, method.clone(), &url, s.extra(&s.server_url), &own_headers(&s), body, timeout)?, s))
             });
             let (reply, s) = match sent {
                 Err(e @ ServerError::Unreachable { .. }) if !moved => {
                     moved = true;
-                    if self.move_address(&tried, false) { continue } else { return Err(e) }
+                    match self.move_address(&tried, false) {
+                        Ok(()) => continue,
+                        Err(problem) => return Err(problem.unwrap_or(e)),
+                    }
                 }
                 other => other?,
             };
@@ -792,24 +818,24 @@ impl ServerClient {
     }
 
     /// Switches from `tried` to the preferred address that answers. That can only be another one unless
-    /// `again` is set. False if there is none.
-    fn move_address(&self, tried: &str, again: bool) -> bool {
+    /// `again` is set. If there is none, fails with the reason when that's something to put right.
+    fn move_address(&self, tried: &str, again: bool) -> std::result::Result<(), Option<ServerError>> {
         let _one_at_a_time = self.finding.lock().unwrap();
         let s = self.session();
         if s.server_url != tried {
-            return true; // Another request has just found one.
+            return Ok(()); // Another request has just found one.
         }
         let choices: Vec<String> = s.addresses.iter().filter(|a| again || *a != tried).cloned().collect();
         if s.addresses.len() < 2 {
-            return false;
+            return Err(None);
         }
-        let Some(found) = first_reachable(&self.agent, &s, &choices) else { return false };
+        let found = first_reachable(&s, &choices)?;
         if found == tried {
-            return true;
+            return Ok(());
         }
         self.session.lock().unwrap().server_url = found;
         self.save_session();
-        true
+        Ok(())
     }
 }
 
@@ -838,27 +864,31 @@ fn same_account(door: &Door, s: &ServerSession) -> Result<()> {
     if user[id] == s.user_id.as_str() { Ok(()) } else { Err(ServerError::OtherServer { kind: s.kind.name() }) }
 }
 
-/// The best of `choices`, which are in order, where the server answers. They're all asked at once, and
-/// the ones before an answer get a moment longer.
-fn first_reachable(agent: &Agent, s: &ServerSession, choices: &[String]) -> Option<String> {
+/// The best of `choices`, which are in order, where this account's server answers. They're all asked at
+/// once, and the ones before an answer get a moment longer.
+fn first_reachable(s: &ServerSession, choices: &[String]) -> std::result::Result<String, Option<ServerError>> {
     let (tell, answers) = std::sync::mpsc::channel();
     for (i, address) in choices.iter().enumerate() {
-        let (tell, mut door, plex_id) = (tell.clone(), door_to(agent.clone(), s, address), s.server_id.clone());
+        let (tell, mut door, s) = (tell.clone(), door_to(agent(), s, address), s.clone());
         std::thread::spawn(move || {
-            let answered = match door.kind {
-                ServerKind::Plex => plex::is_server(&mut door, plex_id.as_deref()),
-                _ => door.probe(FIND_TIMEOUT).is_ok(),
+            let answer = match door.kind {
+                ServerKind::Plex => plex::is_server(&mut door, s.server_id.as_deref()).then_some(()).ok_or(None),
+                _ => door.probe(FIND_TIMEOUT).and_then(|()| same_account(&door, &s)).map_err(Some),
             };
-            let _ = tell.send((i, answered));
+            let _ = tell.send((i, answer));
         });
     }
     drop(tell);
     let mut waiting: Vec<bool> = vec![true; choices.len()];
     let mut best: Option<usize> = None;
+    let mut problem = None;
     let mut until = Instant::now() + FIND_TIMEOUT * 2;
-    while let Ok((i, answered)) = answers.recv_timeout(until.saturating_duration_since(Instant::now())) {
+    while let Ok((i, answer)) = answers.recv_timeout(until.saturating_duration_since(Instant::now())) {
         waiting[i] = false;
-        if answered && best.is_none_or(|b| i < b) {
+        if let Err(Some(e @ (ServerError::CloudflareAccess | ServerError::OtherServer { .. }))) = &answer {
+            problem = Some(e.clone());
+        }
+        if answer.is_ok() && best.is_none_or(|b| i < b) {
             if best.is_none() {
                 until = Instant::now() + BETTER_WAIT;
             }
@@ -868,7 +898,7 @@ fn first_reachable(agent: &Agent, s: &ServerSession, choices: &[String]) -> Opti
             break;
         }
     }
-    best.map(|i| choices[i].clone())
+    best.map(|i| choices[i].clone()).ok_or(problem)
 }
 
 #[derive(Debug, PartialEq)]

@@ -60,7 +60,7 @@ pub(super) fn refresh(c: &ServerClient, s: &ServerSession) -> Result<(String, Op
     let expired = || ServerError::SessionExpired { kind: c.kind.name() };
     let old = s.refresh_token.clone().ok_or_else(expired)?;
     let url = format!("{}/auth/refresh", s.server_url);
-    let reply = exchange(&c.agent, c.kind, Method::POST, &url, s.extra(&s.server_url), &[("x-refresh-token", old)], None, TIMEOUT)?;
+    let reply = exchange(&c.agent(), c.kind, Method::POST, &url, s.extra(&s.server_url), &[("x-refresh-token", old)], None, TIMEOUT)?;
     match reply.status.as_u16() {
         200..=299 => {}
         401 => return Err(expired()),
@@ -74,7 +74,7 @@ pub(super) fn sign_out(c: &ServerClient) -> Result<()> {
     let s = c.session.lock().unwrap().clone();
     let mut own = own_headers(&s);
     own.extend(s.refresh_token.clone().map(|r| ("x-refresh-token", r)));
-    exchange(&c.agent, c.kind, Method::POST, &format!("{}/logout", s.server_url), s.extra(&s.server_url), &own, None, TIMEOUT).map(|_| ())
+    exchange(&c.agent(), c.kind, Method::POST, &format!("{}/logout", s.server_url), s.extra(&s.server_url), &own, None, TIMEOUT).map(|_| ())
 }
 
 pub(super) fn libraries(c: &ServerClient) -> Result<Vec<ServerLibrary>> {
