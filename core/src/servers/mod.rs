@@ -23,8 +23,9 @@ use ureq::Agent;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// Looking a book's progress up holds playback, so it gives up sooner.
 const PROGRESS_TIMEOUT: Duration = Duration::from_secs(5);
-/// For finding out which address a server answers at.
-const FIND_TIMEOUT: Duration = Duration::from_secs(5);
+/// For finding out which address a server answers at. Just after a change of network, looking up a name
+/// can take several seconds by itself.
+const FIND_TIMEOUT: Duration = Duration::from_secs(12);
 /// How much longer a better address gets once another has answered.
 const BETTER_WAIT: Duration = Duration::from_secs(1);
 /// Servers out of reach often don't refuse a connection but leave it hanging.
@@ -295,25 +296,45 @@ fn find_door(kind: ServerKind, addresses: &[String], headers: Vec<ServerHeader>,
         return Ok((first.clone(), vec![first.base]));
     }
     let outside = doors.iter().any(|d| !is_home_url(&d.base));
-    let tries: Vec<_> = doors
-        .into_iter()
-        .map(|mut d| {
-            if outside && is_home_url(&d.base) {
-                d.headers.clear();
-            }
-            std::thread::spawn(move || (d.probe(FIND_TIMEOUT), d))
-        })
-        .collect();
-    let tried: Vec<(Result<()>, Door)> = tries.into_iter().filter_map(|t| t.join().ok()).collect();
-    let all = distinct(tried.iter().map(|(_, d)| d.base.clone()));
+    let mut all: Vec<String> = doors.iter().map(|d| d.base.clone()).collect();
+    let (tell, answers) = std::sync::mpsc::channel();
+    for (i, mut d) in doors.into_iter().enumerate() {
+        if outside && is_home_url(&d.base) {
+            d.headers.clear();
+        }
+        let tell = tell.clone();
+        // As long as a sign-in with one address gets.
+        std::thread::spawn(move || {
+            let _ = tell.send((i, d.probe(TIMEOUT), d));
+        });
+    }
+    drop(tell);
+    let mut waiting = vec![true; all.len()];
+    let mut best: Option<(usize, Door)> = None;
     // The address that only needs a fix says more than the one that's out of reach.
     let mut problem = None;
-    for (result, door) in tried {
+    let mut until = Instant::now() + TIMEOUT * 2;
+    while let Ok((i, result, door)) = answers.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        waiting[i] = false;
+        all[i] = door.base.clone();
         match result {
-            Ok(()) => return Ok((door, all)),
+            Ok(()) => {
+                if best.is_none() {
+                    until = Instant::now() + BETTER_WAIT;
+                }
+                if best.as_ref().is_none_or(|(b, _)| i < *b) {
+                    best = Some((i, door));
+                }
+            }
             Err(e) if problem.is_none() || matches!(problem, Some(ServerError::Unreachable { .. })) => problem = Some(e),
             Err(_) => {}
         }
+        if best.as_ref().is_some_and(|(b, _)| !waiting[..*b].contains(&true)) {
+            break;
+        }
+    }
+    if let Some((_, door)) = best {
+        return Ok((door, distinct(all)));
     }
     Err(problem.unwrap_or(ServerError::InvalidAddress))
 }
