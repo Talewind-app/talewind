@@ -202,14 +202,14 @@ class ServerAccounts(context: Context) {
         val all = sessions.mapValues { ServerHint(it.value) } + hints()
         fun kind(account: String) = serverAccountKind(account)
         fun host(hint: ServerHint) = hint.addresses.firstOrNull()?.let { Uri.parse(it).host ?: it }.orEmpty()
+        fun port(hint: ServerHint) = hint.addresses.firstOrNull()?.let { Uri.parse(it).port }?.takeIf { it > 0 }?.let { ":$it" }.orEmpty()
         _connections.value = all.mapNotNull { (account, hint) ->
             val kind = kind(account) ?: return@mapNotNull null
             val alike = all.filterKeys { kind(it) == kind }.values
-            val name = when {
-                alike.size == 1 -> kind.label
-                alike.count { host(it) == host(hint) } == 1 -> "${kind.label} (${host(hint)})"
-                else -> "${kind.label} (${hint.username}, ${host(hint)})"
-            }
+            // The first of these that no other server of its kind has. Servers on one computer differ only in the port.
+            val ways = listOf<(ServerHint) -> String>(::host, { host(it) + port(it) }, { "${it.username}, ${host(it)}" }, { "${it.username}, ${host(it)}${port(it)}" })
+            val way = ways.firstOrNull { way -> alike.count { way(it) == way(hint) } == 1 } ?: ways.last()
+            val name = if (alike.size == 1) kind.label else "${kind.label} (${way(hint)})"
             Connection(account, kind, name, hint.addresses.firstOrNull().orEmpty(), hint.username, account in sessions)
         }.sortedWith(compareBy({ it.kind }, { it.name }))
     }

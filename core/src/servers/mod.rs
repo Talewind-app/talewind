@@ -1121,9 +1121,10 @@ pub fn read_header(name: String, value: String) -> ServerHeader {
         Some(h) => (h.name, h.value),
         None => (visible(&name).trim_end_matches(':').trim().to_owned(), String::new()),
     };
-    let value = match header_line(&value) {
-        Some(h) if h.name.eq_ignore_ascii_case(&name) => h.value,
-        _ => visible(&value),
+    let (name, value) = match header_line(&value) {
+        Some(h) if name.is_empty() => (h.name, h.value),
+        Some(h) if h.name.eq_ignore_ascii_case(&name) => (name, h.value),
+        _ => (name, visible(&value)),
     };
     ServerHeader { name, value: if value.is_empty() { own } else { value } }
 }

@@ -630,6 +630,7 @@ fn typed_headers_are_the_same_as_pasted_ones() {
         (" CF-Access-Client-Id: ", " 1f.access\u{200b}"),
         ("CF-Access-Client-Id", "CF-Access-Client-Id: 1f.access"),
         ("CF-Access-Client-Id: 1f.access", ""),
+        ("", "CF-Access-Client-Id: 1f.access"),
         ("CF-Access-Client-Id: 1f.access", "CF-Access-Client-Id: 1f.access"),
     ] {
         assert_eq!(typed(n, v), id, "{n:?} {v:?}");
