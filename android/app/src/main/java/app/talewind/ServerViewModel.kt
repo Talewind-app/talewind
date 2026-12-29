@@ -1,6 +1,9 @@
 package app.talewind
 
 import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -24,6 +27,8 @@ import uniffi.talewind_core.ServerItem
 import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.ServerLibrary
 import uniffi.talewind_core.ServerSession
+import uniffi.talewind_core.browserSignIn
+import uniffi.talewind_core.finishBrowserSignIn
 import uniffi.talewind_core.serverSignIn
 
 data class ServerUi(
@@ -114,6 +119,26 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
                 return@run
             }
         }
+    }
+
+    /** Signs in on the page of the service that the server leaves that to. Talewind never sees the password. */
+    fun signInWithBrowser(addresses: List<String>, headers: List<ServerHeader>) = run {
+        val start = withContext(Dispatchers.IO) { browserSignIn(addresses, headers, servers.deviceId) }
+        servers.browserSignIn = start.pending
+        try {
+            getApplication<Application>().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(start.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: ActivityNotFoundException) {
+            _ui.update { it.copy(error = "You need a browser to sign in.") }
+        }
+    }
+
+    /** Goes on where the browser left off. */
+    fun finishInBrowser(url: String, onSignedIn: () -> Unit) {
+        val pending = servers.browserSignIn ?: return
+        // The service's answer works only once.
+        servers.browserSignIn = null
+        show(ServerKind.AUDIOBOOKSHELF)
+        run { finish(withContext(Dispatchers.IO) { finishBrowserSignIn(pending, url) }, onSignedIn) }
     }
 
     fun cancelCode() { loading?.cancel() }

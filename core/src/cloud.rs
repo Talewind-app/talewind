@@ -164,7 +164,7 @@ fn finish(kind: CloudKind, client_id: String, url: &str, verifier: &str, state: 
 }
 
 /// What a redirect says in its query.
-fn answer_in(url: &str) -> HashMap<String, String> {
+pub(crate) fn answer_in(url: &str) -> HashMap<String, String> {
     let rest = url.split_once('?').map_or("", |(_, r)| r);
     rest.split(['&', '#'])
         .filter_map(|pair| pair.split_once('='))

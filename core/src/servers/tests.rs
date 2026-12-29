@@ -543,3 +543,69 @@ fn a_late_arrival_of_an_older_place_is_put_right() {
     fake.lock().unwrap().progress.insert("b1".into(), stamp(1030, 20.0));
     assert_eq!(c.sync_book(lib.clone(), id).unwrap().position_secs, 20.0);
 }
+
+/// A server with single sign-on: `methods` is what it says it allows, and `known` whether its admin allowed Talewind.
+fn sso_server(methods: &'static str, known: bool) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut r = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            while r.read_line(&mut request).unwrap() > 2 {}
+            let path = request.split_whitespace().nth(1).unwrap_or_default().to_owned();
+            log.lock().unwrap().push(request.clone());
+            let (status, headers, body) = if path == "/status" {
+                (200, String::new(), format!(r#"{{"isInit":true,"authMethods":[{methods}]}}"#))
+            } else if path.starts_with("/auth/openid?") {
+                if known {
+                    (302, "Location: https://team.cloudflareaccess.com/cdn-cgi/access/sso/oidc/1/authorization?x=1\r\nSet-Cookie: connect.sid=s1; Path=/; HttpOnly\r\nSet-Cookie: auth_method=openid-mobile; Max-Age=9\r\n".into(), String::new())
+                } else {
+                    (400, String::new(), "Invalid redirect_uri".into())
+                }
+            } else if request.to_ascii_lowercase().contains("cookie: connect.sid=s1; auth_method=openid-mobile") && path.contains("&code=c%2F1&code_verifier=") {
+                (200, String::new(), r#"{"user":{"id":"u1","username":"reader","accessToken":"a","refreshToken":"r"}}"#.into())
+            } else {
+                (302, "Location: /login?error=Unauthorized\r\n".into(), String::new())
+            };
+            write!(stream, "HTTP/1.1 {status} X\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    (url, seen)
+}
+
+#[test]
+fn signs_in_through_the_browser() {
+    let (url, seen) = sso_server(r#""openid""#, true);
+    let headers = vec![ServerHeader { name: "X-Team".into(), value: "blue".into() }];
+    let start = browser_sign_in(vec![url.clone()], headers, "dev".into()).unwrap();
+    assert!(start.url.starts_with("https://team.cloudflareaccess.com/"));
+    let asked = seen.lock().unwrap()[1].clone();
+    assert!(asked.contains("redirect_uri=talewind%3A%2F%2Faudiobookshelf") && asked.to_ascii_lowercase().contains("x-team: blue"));
+    let state = asked.split("&state=").nth(1).unwrap().split(' ').next().unwrap().to_owned();
+    let back = |q: String| format!("talewind://audiobookshelf?{q}");
+    assert!(is_browser_sign_in(back("code=1".into())) && !is_browser_sign_in("talewind://dropbox?code=1".into()));
+
+    let s = finish_browser_sign_in(start.pending.clone(), back(format!("code=c%2F1&state={state}"))).unwrap();
+    assert_eq!((s.server_url.as_str(), s.username.as_str(), s.access_token.as_str(), s.refresh_token.as_deref()), (url.as_str(), "reader", "a", Some("r")));
+    assert_eq!(s.headers[0].value, "blue");
+    let before = seen.lock().unwrap().len();
+    for q in ["code=c%2F1&state=other".to_owned(), format!("state={state}"), format!("code=undefined&state={state}")] {
+        assert!(matches!(finish_browser_sign_in(start.pending.clone(), back(q)), Err(ServerError::SingleSignOnFailed)));
+    }
+    assert_eq!(seen.lock().unwrap().len(), before);
+    assert!(matches!(finish_browser_sign_in(start.pending, back(format!("code=no&state={state}"))), Err(ServerError::SingleSignOnFailed)));
+}
+
+#[test]
+fn says_why_single_sign_on_cant_start() {
+    let dev = || "dev".to_owned();
+    let (off, _) = sso_server(r#""local""#, true);
+    assert!(matches!(browser_sign_in(vec![off], vec![], dev()), Err(ServerError::SingleSignOnDisabled)));
+    let (unknown, _) = sso_server(r#""local","openid""#, false);
+    let e = browser_sign_in(vec![unknown], vec![], dev()).err().unwrap();
+    assert!(e.to_string().contains("talewind://audiobookshelf"));
+}

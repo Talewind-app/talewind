@@ -21,6 +21,7 @@ import uniffi.talewind_core.CloudSessionStore
 import uniffi.talewind_core.cloudFinishSignIn
 import uniffi.talewind_core.cloudKindOfRedirect
 import uniffi.talewind_core.cloudSignInUrl
+import uniffi.talewind_core.isBrowserSignIn
 import java.security.SecureRandom
 
 val CloudKind.label: String
@@ -158,7 +159,7 @@ class CloudAccounts(private val app: TalewindApp) {
 class CloudSignInActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        intent.dataString?.let(talewind.clouds::finishSignIn)
+        intent.dataString?.let { if (isBrowserSignIn(it)) talewind.servers.browserCameBack.value = it else talewind.clouds.finishSignIn(it) }
         packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
         finish()
     }
