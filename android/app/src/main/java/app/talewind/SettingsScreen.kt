@@ -72,6 +72,9 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             Heading("Sleep timer")
             SleepSettings(p, settings)
 
+            Heading("Alarm")
+            AlarmSettings(p, settings)
+
             Heading("Downloads")
             Toggle("Download server books you play", p.autoDownload, "Keeps the whole book on your phone, so it plays without a connection.") { v -> settings.update { it.copy(autoDownload = v) } }
             Toggle("Download on Wi-Fi only", p.downloadOnWifiOnly) { v ->
@@ -169,7 +172,7 @@ fun Heading(text: String) = Text(
 )
 
 @Composable
-private fun Toggle(title: String, on: Boolean, about: String? = null, onChange: (Boolean) -> Unit) {
+fun Toggle(title: String, on: Boolean, about: String? = null, onChange: (Boolean) -> Unit) {
     ListItem(
         modifier = Modifier.toggleable(on, role = Role.Switch, onValueChange = onChange),
         headlineContent = { Text(title) },

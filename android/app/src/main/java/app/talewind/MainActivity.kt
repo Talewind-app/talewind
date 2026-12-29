@@ -58,6 +58,8 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         talewind.onScreen = true
         FreezeWatch.start()
+        // The person may come back from allowing it.
+        talewind.alarms.schedule()
         vm.syncWithServers()
         talewind.linked.check(asked = false)
         Genres.look(talewind)
@@ -118,6 +120,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     }
     OfferCrashReport { screen = Screen.Report }
     val toLibrary = { screen = Screen.Library }
+    RingingAlarm()
     when {
         pdf != null -> pdf?.let { PdfScreen(it) }
         ebook != null -> ebook?.let { EbookScreen(it, vm) }

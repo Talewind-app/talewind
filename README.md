@@ -34,6 +34,9 @@ Talewind shows up in Android Auto by itself once it's installed from Google Play
 4. Optional cloud sync (own backend).
 5. iPhone app on the same core.
 
+## Alarm
+Settings > Alarm goes on with the last book at a set time, once or on chosen days.  Android asks to allow alarms the first time.  The phone's own alarm sound rings instead when the book can't play, or when the last one is finished.
+
 ## Building
 To help with Talewind, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -6,6 +6,7 @@ pub mod backup;
 pub mod chapters;
 pub mod cloud;
 pub mod goals;
+pub mod alarm;
 pub mod hardcover;
 pub mod history;
 pub mod stats;
