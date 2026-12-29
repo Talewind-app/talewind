@@ -27,12 +27,14 @@ import java.security.SecureRandom
 val CloudKind.label: String
     get() = when (this) {
         CloudKind.DROPBOX -> "Dropbox"
+        CloudKind.ONE_DRIVE -> "OneDrive"
     }
 
 /** Talewind's registration with the service; empty if this build has none. */
 private val CloudKind.clientId: String
     get() = when (this) {
         CloudKind.DROPBOX -> BuildConfig.DROPBOX_APP_KEY
+        CloudKind.ONE_DRIVE -> BuildConfig.ONEDRIVE_CLIENT_ID
     }
 
 /**
@@ -43,6 +45,7 @@ private val CloudKind.clientId: String
 class CloudAccounts(private val app: TalewindApp) {
     private val prefs = app.getSharedPreferences("clouds", Context.MODE_PRIVATE)
     private val clients = HashMap<CloudKind, CloudClient>()
+    private val stores = HashMap<CloudKind, Store>()
     private val _accounts = MutableStateFlow<Map<CloudKind, String>>(emptyMap())
 
     /** The signed-in accounts' e-mail addresses, which can be empty. */
@@ -101,6 +104,7 @@ class CloudAccounts(private val app: TalewindApp) {
         val client = synchronized(this) {
             prefs.edit().remove(kind.name).apply()
             _accounts.update { it - kind }
+            stores.remove(kind)
             clients.remove(kind)
         } ?: return
         rootsChanged()
@@ -112,15 +116,17 @@ class CloudAccounts(private val app: TalewindApp) {
 
     @Synchronized
     private fun activate(session: CloudSession) {
-        clients[session.kind] = CloudClient(session, Store())
+        val store = Store()
+        stores[session.kind] = store
+        clients[session.kind] = CloudClient(session, store)
         _accounts.update { it + (session.kind to session.account) }
     }
 
     /** Takes new tokens, unless the person signed out or in again meanwhile. */
     private inner class Store : CloudSessionStore {
         override fun save(session: CloudSession) = synchronized(this@CloudAccounts) {
-            val current = load(session.kind)
-            if (current != null && current.refreshToken == session.refreshToken) write(session)
+            // Not told by the refresh token: Microsoft sends a new one each time.
+            if (stores[session.kind] === this) write(session)
         }
     }
 
