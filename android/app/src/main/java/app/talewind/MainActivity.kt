@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Library, Server, Settings, Stats, Storage, Report, Podcasts }
+private enum class Screen { Library, Server, Settings, Stats, Storage, Report, Podcasts, Music }
 
 @Composable
 fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: ServerViewModel) {
@@ -85,7 +85,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         val ui by vm.ui.collectAsState()
         return SmallWindow(vm, ui)
     }
-    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message, app.opened.message, app.podcasts.message, app.backups.message)) {
+    for (source in listOf(vm.message, library.message, app.linked.message, app.clouds.message, app.opened.message, app.podcasts.message, app.music.message, app.backups.message)) {
         val message by source.collectAsState()
         LaunchedEffect(message) {
             message?.let {
@@ -131,6 +131,7 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         screen == Screen.Storage -> StorageScreen(onBack = { screen = Screen.Settings })
         screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
         screen == Screen.Podcasts -> PodcastsScreen(vm, snackbar, onBack = toLibrary)
-        else -> LibraryScreen(library, vm, snackbar, onOpenPodcasts = { screen = Screen.Podcasts }, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
+        screen == Screen.Music -> MusicScreen(snackbar, onBack = toLibrary)
+        else -> LibraryScreen(library, vm, snackbar, onOpenPodcasts = { screen = Screen.Podcasts }, onOpenMusic = { screen = Screen.Music }, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
     }
 }

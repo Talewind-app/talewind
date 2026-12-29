@@ -148,7 +148,8 @@ class BugReport(private val app: TalewindApp) {
             val hosts = (s.addresses + s.serverUrl).mapNotNull { Uri.parse(it).host }
             hosts + s.username + s.userId + s.accessToken + listOfNotNull(s.serverId, s.refreshToken) + s.headers.map { it.value }
         }
-        return servers + app.clouds.accounts.value.values + listOfNotNull(app.hardcover.username.value)
+        val music = app.music.account.value?.let { listOfNotNull(Uri.parse(it.serverUrl).host, it.username, it.token, it.salt) + it.headers.map { h -> h.value } }.orEmpty()
+        return servers + music + app.clouds.accounts.value.values + listOfNotNull(app.hardcover.username.value)
     }
 
     private fun time(ms: Long) = SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date(ms))
