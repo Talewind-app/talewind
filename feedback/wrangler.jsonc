@@ -1,0 +1,14 @@
+{
+  "name": "talewind-feedback",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "talewind-feedback.aznutthouse.com", "custom_domain": true }],
+  "preview_urls": false,
+  // Only errors, and what GitHub answered. The log of every request would keep people's internet addresses.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "vars": { "REPO": "elric667/talewind-feedback" },
+  "durable_objects": { "bindings": [{ "name": "LIMITS", "class_name": "Limits" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Limits"] }]
+  // The secret GITHUB_TOKEN is set on Cloudflare. It never goes in a file.
+}

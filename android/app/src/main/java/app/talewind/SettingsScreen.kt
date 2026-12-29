@@ -116,8 +116,8 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             Heading("Help")
             ListItem(
                 modifier = Modifier.clickable(onClick = onReport),
-                headlineContent = { Text("Report a problem") },
-                supportingContent = { Text("Tell what went wrong, and send it with the details that help to fix it.") },
+                headlineContent = { Text("Send feedback") },
+                supportingContent = { Text("Report a problem or suggest an idea.") },
             )
 
             Heading("Support Talewind")

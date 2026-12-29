@@ -17,11 +17,25 @@ import androidx.core.content.FileProvider
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONException
+import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+
+/** How sending a report went. */
+sealed interface Sent {
+    /** Its issue on GitHub. */
+    data class Done(val url: String) : Sent
+    data class Failed(val why: String) : Sent
+}
 
 /**
  * Puts together what's needed to find out why something went wrong. It leaves the phone only when the person sends it,
@@ -167,20 +181,58 @@ class BugReport(private val app: TalewindApp) {
         /** Where reports go, as owner/name on GitHub. Empty leaves it to the person, in Android's share menu. */
         const val REPO = BuildConfig.REPORT_REPO
 
+        /** What puts reports on GitHub without an account. Empty leaves submitting them to the person. */
+        const val SERVICE = BuildConfig.FEEDBACK_SERVICE
+
+        /** The service takes no more. */
+        const val WORDS_CHARS = 5_000
+
+        // Apart from the app's own client, which adds the sign-ins of the person's servers.
+        private val client by lazy { OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build() }
+
+        /** Sends a report, or an idea when [report] is null, and gives the address of the issue it became. */
+        suspend fun send(words: String, report: String?): Sent = withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("kind", if (report == null) "idea" else "problem")
+                .put("words", words)
+                .put("report", report.orEmpty().take(REPORT_CHARS))
+                .put("app", version())
+            val request = Request.Builder().url(SERVICE).post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            try {
+                client.newCall(request).execute().use { response ->
+                    val url = if (response.isSuccessful) JSONObject(response.body?.string().orEmpty()).optString("url") else ""
+                    when {
+                        url.startsWith("https://github.com/") -> Sent.Done(url)
+                        response.code == 429 -> Sent.Failed("Talewind got too many reports today.")
+                        else -> Sent.Failed("The service that takes reports isn't working right now.").also { AppLog.w("Feedback was refused: ${response.code}") }
+                    }
+                }
+            } catch (e: IOException) {
+                AppLog.w("Feedback couldn't be sent", e)
+                Sent.Failed("Talewind couldn't reach the service that takes reports. Check your connection.")
+            } catch (e: JSONException) {
+                AppLog.w("Feedback got a strange answer", e)
+                Sent.Failed("The service that takes reports isn't working right now.")
+            }
+        }
+
+        private fun version() = "Talewind ${AppLog.build()}, Android ${Build.VERSION.RELEASE}"
+
         /**
          * Opens a new issue on GitHub with the person's words in it, and copies the report for them to paste, since it's
-         * too long for an address. Nothing is sent until they submit it there.
+         * too long for an address. An idea has no report. Nothing is sent until they submit it there.
          */
-        fun openIssue(context: Context, words: String, report: String) {
+        fun openIssue(context: Context, words: String, report: String?) {
             // A fence inside would end the block, and the rest would show as formatted text.
             var short = words
             while (Uri.encode(short).length > ADDRESS_CHARS) short = short.take(short.length * 3 / 4)
             val rest = if (short == words) "" else "$words\n\n"
-            val block = "$rest<details><summary>Report from the app</summary>\n\n```text\n${report.replace("```", "'''")}\n```\n\n</details>\n"
-            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Talewind report", block))
-            val body = "$short\n\nTalewind ${AppLog.build()}, Android ${Build.VERSION.RELEASE}\n\n" +
-                "Paste the report below this line. Talewind has copied it for you.\n\n"
-            val title = words.lineSequence().first().take(80).ifBlank { "Problem report" }
+            val details = report?.let { "<details><summary>Report from the app</summary>\n\n```text\n${it.replace("```", "'''")}\n```\n\n</details>\n" }.orEmpty()
+            val copied = rest + details
+            if (copied.isNotEmpty()) context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Talewind report", copied))
+            val paste = if (copied.isEmpty()) "" else "Paste the rest below this line. Talewind has copied it for you.\n\n"
+            val body = "$short\n\n${version()}\n\n$paste"
+            val title = (if (report == null) "Idea: " else "") + words.lineSequence().first().take(80).ifBlank { "Problem report" }
             val address = Uri.parse("https://github.com/$REPO/issues/new").buildUpon()
                 .appendQueryParameter("title", title).appendQueryParameter("body", body).build()
             try {
@@ -191,13 +243,13 @@ class BugReport(private val app: TalewindApp) {
         }
 
         /** Opens the share menu with the report as a file. */
-        fun share(context: Context, words: String, report: String) {
+        fun share(context: Context, words: String, report: String?) {
             val file = File(context.cacheDir, "reports/talewind-report.txt").apply { parentFile?.mkdirs() }
-            file.writeText("What happened:\n${words.ifBlank { "(nothing written)" }}\n\n$report\n")
+            file.writeText("What happened:\n${words.ifBlank { "(nothing written)" }}\n\n${report.orEmpty()}\n")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.shared", file)
             val send = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
-                .putExtra(Intent.EXTRA_SUBJECT, "Talewind ${BuildConfig.VERSION_NAME} problem report")
+                .putExtra(Intent.EXTRA_SUBJECT, "Talewind ${BuildConfig.VERSION_NAME} feedback")
                 .putExtra(Intent.EXTRA_TEXT, words)
                 .putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

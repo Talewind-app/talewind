@@ -27,6 +27,7 @@ android {
         buildConfigField("String", "DROPBOX_APP_KEY", "\"${providers.gradleProperty("dropboxAppKey").getOrElse("")}\"")
         buildConfigField("String", "ONEDRIVE_CLIENT_ID", "\"${providers.gradleProperty("onedriveClientId").getOrElse("")}\"")
         buildConfigField("String", "REPORT_REPO", "\"${providers.gradleProperty("reportRepo").getOrElse("")}\"")
+        buildConfigField("String", "FEEDBACK_SERVICE", "\"${providers.gradleProperty("feedbackService").getOrElse("")}\"")
         buildConfigField("String", "COMMIT", "\"$commit\"")
     }
     // Puts the function names of the Rust core in the bundle, so Play Console can show where it crashed.
