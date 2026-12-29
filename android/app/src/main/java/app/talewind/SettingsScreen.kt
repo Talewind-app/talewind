@@ -85,6 +85,9 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
                 supportingContent = { Text("See what takes up space, and remove downloads.") },
             )
 
+            Heading("Backup")
+            BackupSettings()
+
             Heading("Hardcover")
             HardcoverSettings()
 

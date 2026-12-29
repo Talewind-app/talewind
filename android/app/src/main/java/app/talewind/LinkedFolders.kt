@@ -86,7 +86,19 @@ class LinkedFolders(private val app: TalewindApp) {
             }
             _folders.value = lib.linkedFolders()
             checkAll(listOf(link), asked = true)
+            replaceLost(link)
         }
+    }
+
+    /** After a restore on another phone, the folder with this name that can't be opened any more is the same one. */
+    private suspend fun replaceLost(link: LinkedFolder) = oneAtATime.withLock {
+        val allowed = app.contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }
+        val lost = lib.linkedFolders().filter { it.id != link.id && it.name == link.name && Uri.parse(it.uri).authority != CloudProvider.AUTHORITY && it.uri !in allowed }
+        for (old in lost) {
+            lib.unlinkFolder(old.id, false)
+            _problems.update { it - old.id }
+        }
+        if (lost.isNotEmpty()) _folders.value = lib.linkedFolders()
     }
 
     /** The library folders made for linked folders. The library screen keeps them in a menu of their own. */

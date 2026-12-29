@@ -68,6 +68,7 @@ data class ServerUi(
 
 /** Signing in to a server and browsing its libraries. */
 class ServerViewModel(app: Application) : AndroidViewModel(app) {
+    private val app = app.talewind
     private val servers = app.talewind.servers
     private val lib = app.library
     private val _ui = MutableStateFlow(uiFor(servers.clients.value.keys.minByOrNull { it.ordinal } ?: ServerKind.AUDIOBOOKSHELF))
@@ -80,6 +81,9 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     private fun uiFor(kind: ServerKind): ServerUi {
         val s = servers.session(kind)
         val client = servers.client(kind)
+        // After a restore, what the backup knew saves some typing.
+        val hint = if (s == null) app.backups.hint(kind) else null
+        if (hint != null) return ServerUi(kind, addresses = hint.addresses, username = hint.username, headers = hint.headers)
         return ServerUi(kind, client != null, s?.serverUrl.orEmpty(), s?.addresses.orEmpty(), s?.username.orEmpty(), s?.headers.orEmpty(), hasSeries = client?.hasSeries() == true)
     }
 
@@ -120,10 +124,13 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun finish(session: ServerSession, onSignedIn: () -> Unit) {
         val previous = servers.session(session.kind)
+        val hint = app.backups.hint(session.kind)
+        val before = previous?.run { userId to serverId } ?: hint?.run { userId to serverId }
         withContext(Dispatchers.IO) {
             // Progress waiting for one account must not go to another. The same one can have a new address.
-            if (previous != null && (previous.userId != session.userId || previous.serverId != session.serverId)) lib.clearPendingSync(session.kind)
+            if (before != null && before != session.userId to session.serverId) lib.clearPendingSync(session.kind)
             servers.signedIn(session)
+            app.backups.forgetHint(session.kind)
         }
         _ui.value = uiFor(session.kind).copy(busy = true)
         onSignedIn()

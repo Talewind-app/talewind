@@ -61,7 +61,7 @@ fn row_to_link(r: &rusqlite::Row) -> rusqlite::Result<LinkedFolder> {
 }
 
 /// The book's address: its file's, or one made from the first of several.
-fn book_uri(files: &[AudioFile]) -> String {
+pub(crate) fn book_uri(files: &[AudioFile]) -> String {
     let first = files.first().map_or("", |f| f.uri.as_str());
     if files.len() == 1 { first.to_owned() } else { format!("volume:{first}") }
 }
@@ -181,10 +181,12 @@ impl BookLibrary {
         let mut c = self.conn();
         let tx = c.transaction()?;
         let uri = book_uri(files);
+        crate::backup::reunite(&tx, &title, files, true)?;
         let added = tx.execute("INSERT OR IGNORE INTO books (title, uri, folder_id, cloud) VALUES (?1, ?2, ?3, 1)", params![title, uri, folder])? > 0;
         let id: i64 = tx.query_row("SELECT id FROM books WHERE uri = ?1", [&uri], |r| r.get(0))?;
         if added {
             write_files(&tx, id, files)?;
+            crate::backup::note_names(&tx, id, &title, files)?;
         }
         let book = get_book(&tx, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         tx.commit()?;

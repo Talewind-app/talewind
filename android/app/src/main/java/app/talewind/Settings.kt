@@ -81,8 +81,8 @@ data class Prefs(
 }
 
 /** The app's settings, saved as they change. */
-class Settings(context: Context) {
-    private val store = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+class Settings(context: Context, name: String = "settings") {
+    private val store = context.getSharedPreferences(name, Context.MODE_PRIVATE)
     private val _prefs = MutableStateFlow(load())
     val prefs: StateFlow<Prefs> = _prefs
     val now: Prefs get() = _prefs.value
