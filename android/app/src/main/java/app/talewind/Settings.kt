@@ -48,6 +48,11 @@ data class Prefs(
     val sleepBuzz: Boolean = true,
     /** How far to step back once a timed sleep timer has stopped the book. */
     val sleepRewindSecs: Int = 0,
+    val alarmOn: Boolean = false,
+    /** Minutes after midnight. */
+    val alarmMinute: Int = 7 * 60,
+    /** The days it goes off on, Monday in the lowest bit; 0 is once. */
+    val alarmDays: Int = 0,
     /** Minutes, a number of chapters as [END_OF_CHAPTER] times that, or 0 when no timer was ever set. */
     val lastSleep: Int = 0,
     /** The player's slider and times cover the chapter instead of the whole book. */
@@ -101,6 +106,7 @@ class Settings(context: Context) {
             .putBoolean("shakeResetsSleep", p.shakeResetsSleep).putString("shakeStrength", p.shakeStrength.name)
             .putBoolean("pressResetsSleep", p.pressResetsSleep).putInt("sleepFade", p.sleepFadeSecs)
             .putBoolean("sleepChime", p.sleepChime).putBoolean("sleepBuzz", p.sleepBuzz).putInt("sleepRewind", p.sleepRewindSecs)
+            .putBoolean("alarmOn", p.alarmOn).putInt("alarmMinute", p.alarmMinute).putInt("alarmDays", p.alarmDays)
             .putBoolean("chapterContext", p.chapterContext).putBoolean("bookBar", p.bookBar).putBoolean("remainingTime", p.remainingTime)
             .putBoolean("keepScreenOn", p.keepScreenOn).putBoolean("openPlayer", p.openPlayerOnLaunch)
             .putBoolean("showVideo", p.showVideo).putBoolean("smallWindow", p.smallWindow)
@@ -138,6 +144,9 @@ class Settings(context: Context) {
             sleepChime = store.getBoolean("sleepChime", d.sleepChime),
             sleepBuzz = store.getBoolean("sleepBuzz", d.sleepBuzz),
             sleepRewindSecs = store.getInt("sleepRewind", d.sleepRewindSecs),
+            alarmOn = store.getBoolean("alarmOn", d.alarmOn),
+            alarmMinute = store.getInt("alarmMinute", d.alarmMinute).coerceIn(0, 24 * 60 - 1),
+            alarmDays = store.getInt("alarmDays", d.alarmDays) and 127,
             chapterContext = store.getBoolean("chapterContext", d.chapterContext),
             bookBar = store.getBoolean("bookBar", d.bookBar),
             remainingTime = store.getBoolean("remainingTime", d.remainingTime),

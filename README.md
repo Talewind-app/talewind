@@ -18,6 +18,9 @@ Dropbox's own app doesn't share folders, so Talewind signs in to Dropbox itself 
 ## Bug reports
 Settings > *Report a problem* collects the version, the phone, the state of downloads and syncing, the last crash or freeze, and the app's log. `core/src/report.rs` takes out sign-ins, addresses, e-mail addresses and book names, and the person can read the result before sending it. Reports become issues in the public GitHub repository in `reportRepo` in `android/gradle.properties`: the app opens a new issue and copies the report, which the person pastes there. While that's empty, the share menu opens instead. New log lines go through `AppLog` and name books by number.
 
+## Alarm
+Settings > Alarm goes on with the last book at a set time, once or on chosen days.  Android asks to allow alarms the first time.  The phone's own alarm sound rings instead when the book can't play, or when the last one is finished.
+
 ## Android Auto
 Talewind shows up in Android Auto by itself once it's installed from Google Play. A build from anywhere else is hidden until you allow it: in Android Auto's settings on the phone, tap *Version* ten times, open *Developer settings* from the menu, and turn on *Unknown sources*.
 
