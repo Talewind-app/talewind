@@ -1,11 +1,13 @@
 //! Audiobook servers: Audiobookshelf, Jellyfin and Plex.
 //!
 //! One client type covers all three, so the app has one way to sign in, browse, stream and sync.
-//! What each server does its own way is in its module. Calls block, so run them off the UI thread.
+//! What each server does its own way is in its module. Music servers have a client of their own, in
+//! `subsonic`, because songs have no progress, chapters or series. Calls block, so run them off the UI thread.
 
 mod audiobookshelf;
 mod jellyfin;
 mod plex;
+mod subsonic;
 
 use crate::library::{Book, BookLibrary, LibraryError};
 use crate::pdfs::NamedFile;
@@ -99,6 +101,10 @@ pub enum ServerError {
     PlaceNotKept,
     #[error("The book is no longer on the server.")]
     NotFound,
+    #[error("That's no longer on the server.")]
+    MusicNotFound,
+    #[error("This server doesn't let apps sign in with a username and password in the safe way Talewind needs.")]
+    TokenSignInRefused,
     #[error("The {kind} server refused the request ({status}).")]
     Refused { kind: &'static str, status: u16 },
     #[error("The {kind} server sent an answer Talewind doesn't understand.")]
@@ -257,7 +263,7 @@ impl Door {
     fn fetch(&mut self, path: &str, timeout: Duration) -> Result<Value> {
         for _ in 0..3 {
             let url = format!("{}{path}", self.base);
-            let reply = exchange(&self.agent, self.kind, Method::GET, &url, &self.headers, &[], None, timeout)?;
+            let reply = exchange(&self.agent, self.kind.name(), Method::GET, &url, &self.headers, &[], None, timeout)?;
             if let Some(next) = reply.location.as_deref().and_then(|l| same_host_base(&url, l, path)) {
                 self.base = next;
                 continue;
@@ -271,7 +277,7 @@ impl Door {
     }
 
     fn post(&self, path: &str, own: &[(&str, String)], body: Value) -> Result<Reply> {
-        exchange(&self.agent, self.kind, Method::POST, &format!("{}{path}", self.base), &self.headers, own, Some(&body), TIMEOUT)
+        exchange(&self.agent, self.kind.name(), Method::POST, &format!("{}{path}", self.base), &self.headers, own, Some(&body), TIMEOUT)
     }
 
     fn session(self, user_id: String, username: String, access_token: String) -> ServerSession {
@@ -848,7 +854,7 @@ impl ServerClient {
             let tried = self.server_url();
             let sent = self.fresh_session().and_then(|s| {
                 let url = format!("{}{path}", s.server_url);
-                Ok((exchange(&self.agent(), self.kind, method.clone(), &url, s.extra(&s.server_url), &own_headers(&s), body, timeout)?, s))
+                Ok((exchange(&self.agent(), self.kind.name(), method.clone(), &url, s.extra(&s.server_url), &own_headers(&s), body, timeout)?, s))
             });
             let (reply, s) = match sent {
                 Err(e @ ServerError::Unreachable { .. }) if !moved => {
@@ -911,7 +917,7 @@ fn same_account(door: &Door, s: &ServerSession) -> Result<()> {
         ServerKind::Jellyfin => ("/Users/Me", "Id"),
         ServerKind::Plex => return Ok(()),
     };
-    let reply = exchange(&door.agent, s.kind, Method::GET, &format!("{}{path}", door.base), &door.headers, &own_headers(s), None, FIND_TIMEOUT)?;
+    let reply = exchange(&door.agent, s.kind.name(), Method::GET, &format!("{}{path}", door.base), &door.headers, &own_headers(s), None, FIND_TIMEOUT)?;
     // An expired token says nothing about whose server it is.
     if reply.status.as_u16() == 401 && token_expiry(&s.access_token).is_some_and(|exp| exp <= now_secs()) {
         return Ok(());
@@ -1005,7 +1011,7 @@ struct Reply {
 #[allow(clippy::too_many_arguments)]
 fn exchange(
     agent: &Agent,
-    kind: ServerKind,
+    kind: &'static str,
     method: Method,
     url: &str,
     extra: &[ServerHeader],
@@ -1013,7 +1019,7 @@ fn exchange(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Reply> {
-    let unreachable = |e: ureq::Error| ServerError::Unreachable { kind: kind.name(), detail: e.to_string() };
+    let unreachable = |e: ureq::Error| ServerError::Unreachable { kind, detail: e.to_string() };
     let mut req = Request::builder().method(method.clone()).uri(url).header("Accept", "application/json");
     for h in extra {
         req = req.header(&h.name, &h.value);

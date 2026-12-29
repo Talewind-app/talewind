@@ -113,7 +113,7 @@ impl Pin {
 fn plex_tv(agent: &Agent, method: Method, path: &str, device_id: &str, token: Option<&str>) -> Result<Value> {
     let kind = ServerKind::Plex;
     // The person's extra headers are for their own server, never for plex.tv.
-    let reply = exchange(agent, kind, method, &format!("{PLEX_TV}{path}"), &[], &headers(device_id, token), None, TIMEOUT)?;
+    let reply = exchange(agent, kind.name(), method, &format!("{PLEX_TV}{path}"), &[], &headers(device_id, token), None, TIMEOUT)?;
     match reply.status.as_u16() {
         200..=299 => serde_json::from_str(&reply.body).map_err(|_| bad()),
         404 => Err(ServerError::NotFound),
