@@ -208,6 +208,9 @@ pub(crate) fn files_of(c: &Connection, book: &Book) -> rusqlite::Result<Vec<Audi
 fn insert_volume(tx: &Transaction, title: &str, author: Option<&str>, files: &[AudioFile], folder: Option<i64>) -> rusqlite::Result<(i64, bool)> {
     let uri = format!("volume:{}", files.first().map_or("", |f| f.uri.as_str()));
     let duration: f64 = files.iter().map(|f| f.duration_secs).sum();
+    if let Some(id) = crate::backup::reunite(tx, title, files, false)? {
+        return Ok((id, false));
+    }
     let added = tx.execute(
         "INSERT OR IGNORE INTO books (title, author, uri, duration, folder_id) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![title, author, uri, duration, folder],

@@ -2,6 +2,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod backup;
 pub mod chapters;
 pub mod cloud;
 pub mod goals;

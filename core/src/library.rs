@@ -1,6 +1,7 @@
 //! Local library: books stored in SQLite, with saved positions and bookmarks.
 
 use crate::servers::ServerKind;
+use crate::chapters::AudioFile;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::{Mutex, MutexGuard};
 
@@ -145,6 +146,24 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Makes a new database, or brings one from an earlier version up to date.
+pub(crate) fn prepare(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(SCHEMA)?;
+    conn.execute_batch(crate::shelves::SCHEMA)?;
+    conn.execute_batch(crate::linked::SCHEMA)?;
+    conn.execute_batch(crate::history::SCHEMA)?;
+    migrate(conn)?;
+    crate::goals::prepare(conn)?;
+    crate::hardcover::prepare(conn)?;
+    crate::pdfs::prepare(conn)?;
+    crate::sends::prepare(conn)?;
+    crate::skips::prepare(conn)?;
+    crate::cue::prepare(conn)?;
+    crate::ebook::prepare(conn)?;
+    crate::podcasts::prepare(conn)?;
+    crate::backup::prepare(conn)
+}
+
 pub(crate) const BOOK_COLS: &str = "id, title, author, uri, duration, position, speed, finished, last_played_at, remote_item, sync_pending, \
      last_synced_at, folder_id, cloud";
 
@@ -157,25 +176,15 @@ impl BookLibrary {
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Self, LibraryError> {
         let conn = Connection::open(path)?;
-        conn.execute_batch(SCHEMA)?;
-        conn.execute_batch(crate::shelves::SCHEMA)?;
-        conn.execute_batch(crate::linked::SCHEMA)?;
-        conn.execute_batch(crate::history::SCHEMA)?;
-        migrate(&conn)?;
-        crate::goals::prepare(&conn)?;
-        crate::hardcover::prepare(&conn)?;
-        crate::pdfs::prepare(&conn)?;
-        crate::sends::prepare(&conn)?;
-        crate::skips::prepare(&conn)?;
-        crate::cue::prepare(&conn)?;
-        crate::ebook::prepare(&conn)?;
-        crate::podcasts::prepare(&conn)?;
+        prepare(&conn)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
     /// Adds a book, or returns the existing one with the same URI.
     pub fn add_book(&self, title: String, author: Option<String>, uri: String, duration_secs: f64) -> Result<Book, LibraryError> {
         let c = self.conn.lock().unwrap();
+        let file = AudioFile { uri: uri.clone(), title: title.clone(), duration_secs, chapters: vec![] };
+        crate::backup::reunite(&c, &title, std::slice::from_ref(&file), false)?;
         c.execute(
             "INSERT OR IGNORE INTO books (title, author, uri, duration) VALUES (?1, ?2, ?3, ?4)",
             params![title, author, uri, duration_secs],

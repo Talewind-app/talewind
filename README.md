@@ -15,6 +15,9 @@ Library menu + > *Add a cloud folder* opens Android's own folder picker, so any 
 
 Dropbox's own app doesn't share folders, so Talewind signs in to Dropbox itself and then shows it as a drive in the same picker. It only asks to read, and keeps the sign-in encrypted on the phone. This needs a Dropbox app registration: scoped access, Full Dropbox, the scopes `account_info.read`, `files.metadata.read` and `files.content.read`, PKCE allowed, and the redirect address `talewind://dropbox`. Its app key goes in `dropboxAppKey` in `android/gradle.properties` and isn't secret. Without it, Dropbox isn't offered.
 
+## Backups
+Settings > *Backup* writes the library, places, bookmarks, podcasts and settings to one file, in any app that shows up in Android's file picker.  `core/src/backup.rs` makes and reads it.  It has no audio and no sign-ins: of a server it only keeps the addresses, the username and the names of extra headers.  On another phone the same audio files have other addresses, so restored books wait for their files, and are recognized by name and length when they're added again.
+
 ## Bug reports
 Settings > *Report a problem* collects the version, the phone, the state of downloads and syncing, the last crash or freeze, and the app's log. `core/src/report.rs` takes out sign-ins, addresses, e-mail addresses and book names, and the person can read the result before sending it. Reports become issues in the public GitHub repository in `reportRepo` in `android/gradle.properties`: the app opens a new issue and copies the report, which the person pastes there. While that's empty, the share menu opens instead. New log lines go through `AppLog` and name books by number.
 
