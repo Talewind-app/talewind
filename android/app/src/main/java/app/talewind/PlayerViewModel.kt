@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -31,7 +32,6 @@ import uniffi.talewind_core.ListeningSession
 import uniffi.talewind_core.ServerClient
 import uniffi.talewind_core.ServerException
 import uniffi.talewind_core.ServerItem
-import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.chapterAt
 import kotlin.math.abs
@@ -190,14 +190,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val loaded = c.currentMediaItem?.bookId // The controller may only be asked on the main thread.
         viewModelScope.launch {
             var problem: ServerException? = null
+            var from = ""
             try {
-                for (client in clients) {
-                    try {
-                        withContext(Dispatchers.IO) { client.syncAll(lib, loaded) }
-                        loaded?.let(lib::book)?.takeIf { it.server == client.kind() }?.let { syncLoaded(c, client, it) }
-                    } catch (e: ServerException) {
-                        AppLog.w("Couldn't sync with ${client.kind().label}", e)
-                        problem = e
+                // Side by side, so a server that's away doesn't keep the others waiting.
+                coroutineScope {
+                    for (client in clients) launch {
+                        try {
+                            withContext(Dispatchers.IO) { client.syncAll(lib, loaded) }
+                            loaded?.let(lib::book)?.takeIf { it.account == client.account() }?.let { syncLoaded(c, client, it) }
+                        } catch (e: ServerException) {
+                            AppLog.w("Couldn't sync with ${client.kind().label}", e)
+                            problem = e
+                            from = servers.connections.value.takeIf { clients.size > 1 }?.firstOrNull { it.account == client.account() }?.let { "${it.name}: " }.orEmpty()
+                        }
                     }
                 }
             } finally {
@@ -205,9 +210,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             }
             refresh()
             when {
-                asked -> message.value = problem?.message ?: "Progress synced."
+                asked -> message.value = problem?.let { from + it.message } ?: "Progress synced."
                 // Any other trouble is most likely being away from home: unsent progress waits for the next sync.
-                problem is ServerException.SessionExpired || problem is ServerException.CloudflareAccess -> message.value = problem.message
+                problem is ServerException.SessionExpired || problem is ServerException.CloudflareAccess -> message.value = from + problem?.message
             }
         }
     }
@@ -226,15 +231,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Adds a book from a server to the library and plays it. */
-    fun playFromServer(kind: ServerKind, item: ServerItem) {
-        play(add(kind, item))
+    fun playFromServer(account: String, item: ServerItem) {
+        play(add(account, item))
     }
 
     /** Adds a book from a server to the library and downloads it, without playing it. */
-    fun downloadFromServer(kind: ServerKind, item: ServerItem) = getApplication<TalewindApp>().downloads.request(add(kind, item).id)
+    fun downloadFromServer(account: String, item: ServerItem) = getApplication<TalewindApp>().downloads.request(add(account, item).id)
 
-    private fun add(kind: ServerKind, item: ServerItem): Book =
-        lib.addRemoteBook(kind, item.id, item.title, item.author, item.durationSecs).also {
+    private fun add(account: String, item: ServerItem): Book =
+        lib.addRemoteBook(account, item.id, item.title, item.author, item.durationSecs).also {
             refresh()
             Genres.look(getApplication())
         }

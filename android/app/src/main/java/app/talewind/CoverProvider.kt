@@ -8,7 +8,6 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import okhttp3.Request
 import uniffi.talewind_core.Book
-import uniffi.talewind_core.ServerKind
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -21,7 +20,7 @@ import java.util.concurrent.TimeUnit
  */
 class CoverProvider : ContentProvider() {
     /** Servers that didn't answer, and when. A list full of covers shouldn't wait for each one. */
-    private val away = ConcurrentHashMap<ServerKind, Long>()
+    private val away = ConcurrentHashMap<String, Long>()
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val context = context ?: throw FileNotFoundException()
@@ -36,7 +35,7 @@ class CoverProvider : ContentProvider() {
     }
 
     private fun fetch(context: Context, book: Book): ByteArray {
-        val server = book.server
+        val server = book.account
         if (away[server]?.let { SystemClock.elapsedRealtime() - it < TRY_AGAIN_MS } == true) throw IOException("The server is away")
         val url = Covers.of(context, book) ?: throw IOException("Signed out")
         val http = context.talewind.http.newBuilder().callTimeout(WAIT_SECS, TimeUnit.SECONDS).build()
@@ -55,7 +54,7 @@ class CoverProvider : ContentProvider() {
 
     /** In the cache, so Android may clear it. A book's number can go to another book later, hence the item in the address. */
     private fun kept(context: Context, bookId: Long): File {
-        val item = context.library.book(bookId)?.let { "${it.server}:${it.remoteItem}" }.orEmpty()
+        val item = context.library.book(bookId)?.let { it.uri }.orEmpty()
         return File(context.cacheDir, "car_covers/$bookId-${Integer.toHexString(item.hashCode())}")
     }
 

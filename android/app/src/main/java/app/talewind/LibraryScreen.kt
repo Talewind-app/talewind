@@ -110,7 +110,7 @@ fun LibraryScreen(
                         if (hasMusic) IconButton(onClick = onOpenMusic) { Icon(Icons.Default.MusicNote, "Music") }
                         SortMenu(ui.sort, prefs.grid, library)
                         SyncButton(player)
-                        IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Servers") }
+                        IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Connections") }
                         IconButton(onClick = onOpenSettings) { Icon(Icons.Default.Settings, "Settings") }
                     },
                 )
@@ -125,6 +125,7 @@ fun LibraryScreen(
                         MenuItem("Add files", Icons.Default.AudioFile) { open = false; files.launch(Importer.PICKABLE) }
                         MenuItem("Add a folder", Icons.Default.DriveFolderUpload) { open = false; tree.launch(null) }
                         MenuItem("Add a cloud folder", Icons.Default.CloudDownload) { open = false; askCloud = true }
+                        MenuItem("Connect to a server", Icons.Default.Cloud) { open = false; onOpenServer() }
                         MenuItem("New library folder", Icons.Default.CreateNewFolder) { open = false; ask = Ask.NewFolder }
                         if (!hasPodcasts) MenuItem("Podcasts", Icons.Default.Podcasts) { open = false; onOpenPodcasts() }
                         if (!hasMusic) MenuItem("Music", Icons.Default.MusicNote) { open = false; onOpenMusic() }
@@ -168,7 +169,7 @@ fun LibraryScreen(
                             !plain -> "No books found"
                             ui.folder != null -> "This folder is empty"
                             ui.linked.isNotEmpty() -> "Open “Folders” to find a book. The ones you start or download show up here."
-                            else -> "Tap + to add audiobooks, or the cloud to connect to Audiobookshelf, Jellyfin or Plex"
+                            else -> "Tap + to add audiobooks or connect to Audiobookshelf, Jellyfin or Plex"
                         },
                         Modifier.padding(32.dp), textAlign = TextAlign.Center,
                     )

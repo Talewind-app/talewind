@@ -12,7 +12,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.talewind_core.Book
 import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerException
-import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.ServerTrack
 import uniffi.talewind_core.chapterAt
 import uniffi.talewind_core.smartRewind
@@ -41,7 +40,7 @@ class BookLoader(private val context: Context) {
     private val lib = context.library
 
     /** Servers that kept the last play waiting for nothing. The next play is told, but doesn't wait. */
-    private val slow = ConcurrentHashMap.newKeySet<ServerKind>()
+    private val slow = ConcurrentHashMap.newKeySet<String>()
 
     /** Throws [ServerException] or [NotReady]. Returns null if the book was removed. */
     suspend fun load(bookId: Long): LoadedBook? = withContext(Dispatchers.IO) {
@@ -81,7 +80,7 @@ class BookLoader(private val context: Context) {
     private suspend fun loadFromServer(book: Book, itemId: String): LoadedBook? = coroutineScope {
         val downloaded = context.talewind.downloads.tracks(book.id)
         if (downloaded != null) return@coroutineScope loadDownloaded(book, downloaded)
-        val client = context.talewind.servers.clientFor(book) ?: throw SignInNeeded(book.server?.label ?: "the server")
+        val client = context.talewind.servers.clientFor(book) ?: throw SignInNeeded(context.talewind.servers.nameFor(book) ?: "the server")
         val saved = lib.chapters(book.id)
         // The book plays without chapters if only they fail.
         val fetched = async { runCatching { client.chapters(itemId) }.getOrDefault(emptyList()) }
@@ -112,11 +111,11 @@ class BookLoader(private val context: Context) {
             val start = SystemClock.elapsedRealtime()
             val now = runCatching { client.syncBook(lib, book.id) }.onFailure { AppLog.w("Couldn't sync book ${book.id}", it) }.getOrNull()
             val inTime = now != null && SystemClock.elapsedRealtime() - start < SERVER_WAIT_MS
-            if (inTime) slow -= client.kind() else slow += client.kind()
+            if (inTime) slow -= client.account() else slow += client.account()
             now
         }
-        if (client.kind() in slow) return null
-        return withTimeoutOrNull(SERVER_WAIT_MS) { asking.await() }.also { if (it == null) slow += client.kind() }
+        if (client.account() in slow) return null
+        return withTimeoutOrNull(SERVER_WAIT_MS) { asking.await() }.also { if (it == null) slow += client.account() }
     }
 
     private fun ready(book: Book, items: List<MediaItem>): LoadedBook {

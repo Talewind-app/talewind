@@ -48,15 +48,17 @@ pub(super) struct Pin {
     address: Option<String>,
     extra: Vec<ServerHeader>,
     device_id: String,
+    /// Ids of the servers the person has here already.
+    have: Vec<String>,
 }
 
 impl Pin {
-    pub(super) fn start(address: &str, extra: Vec<ServerHeader>, device_id: String) -> Result<(String, Self)> {
+    pub(super) fn start(address: &str, extra: Vec<ServerHeader>, device_id: String, have: Vec<String>) -> Result<(String, Self)> {
         let address = if address.trim().is_empty() { None } else { Some(normalize_address(address)?) };
         let agent = agent();
         let v = plex_tv(&agent, Method::POST, "/pins", &device_id, None)?;
         let id = v["id"].as_i64().ok_or_else(bad)?;
-        Ok((text(&v["code"]).ok_or_else(bad)?, Self { agent, id, address, extra, device_id }))
+        Ok((text(&v["code"]).ok_or_else(bad)?, Self { agent, id, address, extra, device_id, have }))
     }
 
     pub(super) fn poll(&self) -> Result<Option<ServerSession>> {
@@ -82,7 +84,8 @@ impl Pin {
         }))
     }
 
-    /// The server to use and all its addresses: the one at the typed address, else the first that answers, own ones first.
+    /// The server to use and all its addresses: the one at the typed address, else the first
+    /// that answers, new ones first, then own ones.
     fn choose(&self, resources: &Value) -> Result<(String, Vec<String>, String, String)> {
         let mut servers: Vec<_> = resources
             .as_array()
@@ -91,7 +94,7 @@ impl Pin {
             .filter(|r| r["provides"].as_str().is_some_and(|p| p.split(',').any(|p| p == "server")))
             .filter_map(|r| Some((r["owned"] == true, text(&r["clientIdentifier"])?, text(&r["accessToken"])?, addresses(&r["connections"]))))
             .collect();
-        servers.sort_by_key(|s| !s.0);
+        servers.sort_by_key(|s| (self.have.contains(&s.1), !s.0));
         for (_, id, token, mut urls) in servers {
             if let Some(typed) = &self.address {
                 urls.retain(|u| u != typed);

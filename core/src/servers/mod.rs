@@ -46,7 +46,14 @@ pub enum ServerKind {
 impl ServerKind {
     pub(crate) const ALL: [ServerKind; 3] = [ServerKind::Audiobookshelf, ServerKind::Jellyfin, ServerKind::Plex];
 
-    /// Starts the library address of this server's books, as in `abs:<item id>`.
+    /// The kind of the account with this id: `abs` for the first Audiobookshelf server, and
+    /// `abs-<something>` for more of them.
+    pub(crate) fn of_account(account: &str) -> Option<Self> {
+        let scheme = account.split('-').next();
+        Self::ALL.into_iter().find(|k| Some(k.scheme()) == scheme)
+    }
+
+    /// The id of the first account of this kind. Its books have it in their library address, as in `abs:<item id>`.
     pub(crate) fn scheme(self) -> &'static str {
         match self {
             ServerKind::Audiobookshelf => "abs",
@@ -156,6 +163,20 @@ impl ServerSession {
         let gated_elsewhere = is_home_url(base) && self.addresses.iter().any(|a| !is_home_url(a));
         if gated_elsewhere { &[] } else { &self.headers }
     }
+}
+
+/// The kind of server an account id is for, if it is one.
+#[uniffi::export]
+pub fn server_account_kind(account: String) -> Option<ServerKind> {
+    ServerKind::of_account(&account)
+}
+
+/// An id for another account of this kind: the plain one if it's free, which is what every account had
+/// when there could only be one of each kind, and otherwise one with `unique` in it.
+#[uniffi::export]
+pub fn new_server_account(kind: ServerKind, taken: Vec<String>, unique: String) -> String {
+    let first = kind.scheme();
+    if taken.iter().any(|t| t == first) { format!("{first}-{unique}") } else { first.to_owned() }
 }
 
 /// How an address of a server did when it was tried.
@@ -437,9 +458,10 @@ enum Pending {
 
 #[uniffi::export]
 impl CodeSignIn {
-    /// Asks for a code. Plex needs no address, because the account knows its servers.
+    /// Asks for a code. Plex needs no address, because the account knows its servers. `have` are the ids of
+    /// the Plex servers that are signed in already: another one is picked if there is one.
     #[uniffi::constructor]
-    pub fn start(kind: ServerKind, addresses: Vec<String>, headers: Vec<ServerHeader>, device_id: String) -> Result<Self> {
+    pub fn start(kind: ServerKind, addresses: Vec<String>, headers: Vec<ServerHeader>, device_id: String, have: Vec<String>) -> Result<Self> {
         let mut known = Vec::new();
         let (code, pending) = match kind {
             ServerKind::Jellyfin => {
@@ -449,7 +471,7 @@ impl CodeSignIn {
                 (code, Pending::Jellyfin(q))
             }
             ServerKind::Plex => {
-                let (code, p) = plex::Pin::start(addresses.first().map_or("", String::as_str), clean_headers(headers.clone())?, device_id)?;
+                let (code, p) = plex::Pin::start(addresses.first().map_or("", String::as_str), clean_headers(headers.clone())?, device_id, have)?;
                 (code, Pending::Plex(p))
             }
             ServerKind::Audiobookshelf => return Err(ServerError::CodeSignInDisabled),
@@ -472,6 +494,7 @@ impl CodeSignIn {
 
 #[derive(uniffi::Object)]
 pub struct ServerClient {
+    account: String,
     /// Replaced when the phone changes networks.
     agent: Mutex<Agent>,
     kind: ServerKind,
@@ -493,13 +516,18 @@ pub struct ServerClient {
 
 #[uniffi::export]
 impl ServerClient {
+    /// `account` tells this server's books in the library from those of others.
     #[uniffi::constructor]
-    pub fn new(session: ServerSession, store: Arc<dyn ServerSessionStore>) -> Self {
-        Self { agent: Mutex::new(agent()), kind: session.kind, session: Mutex::new(session), refreshing: Mutex::default(), saving: Mutex::default(), finding: Mutex::default(), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
+    pub fn new(account: String, session: ServerSession, store: Arc<dyn ServerSessionStore>) -> Self {
+        Self { account, agent: Mutex::new(agent()), kind: session.kind, session: Mutex::new(session), refreshing: Mutex::default(), saving: Mutex::default(), finding: Mutex::default(), store, plex_tracks: Mutex::default(), plex_keeps_places: AtomicBool::new(false) }
     }
 
     pub fn kind(&self) -> ServerKind {
         self.kind
+    }
+
+    pub fn account(&self) -> String {
+        self.account.clone()
     }
 
     pub fn server_url(&self) -> String {
@@ -693,7 +721,7 @@ impl ServerClient {
     /// then wins. Books that aren't from this server come back unchanged.
     pub fn sync_book(&self, library: Arc<BookLibrary>, book_id: i64) -> Result<Book> {
         let book = library.book(book_id)?.ok_or(ServerError::NotFound)?;
-        let (Some(item_id), true) = (book.remote_item.clone(), book.server == Some(self.kind)) else { return Ok(book) };
+        let (Some(item_id), true) = (book.remote_item.clone(), book.account.as_ref() == Some(&self.account)) else { return Ok(book) };
         let remote = self.progress(&item_id)?;
         let late = match &remote {
             Some(r) => library.was_sent(book_id, r.updated_ms / 1000)?,
@@ -714,7 +742,7 @@ impl ServerClient {
     /// server no longer has is skipped; any other failure stops, and the rest waits for the next sync.
     pub fn sync_all(&self, library: Arc<BookLibrary>, playing: Option<i64>) -> Result<()> {
         for b in library.books()? {
-            if b.server != Some(self.kind) || Some(b.id) == playing {
+            if b.account.as_ref() != Some(&self.account) || Some(b.id) == playing {
                 continue;
             }
             match self.sync_book(library.clone(), b.id) {
@@ -727,7 +755,7 @@ impl ServerClient {
 
     /// Sends the position of the book being played, if it changed since the last send.
     pub fn push_progress(&self, library: Arc<BookLibrary>, book_id: i64) -> Result<()> {
-        let Some(book) = library.book(book_id)?.filter(|b| b.sync_pending && b.server == Some(self.kind)) else { return Ok(()) };
+        let Some(book) = library.book(book_id)?.filter(|b| b.sync_pending && b.account.as_ref() == Some(&self.account)) else { return Ok(()) };
         match &book.remote_item {
             Some(item_id) => self.push(&library, &book, item_id),
             None => Ok(()),
@@ -1076,6 +1104,43 @@ fn same_host_base(from: &str, location: &str, path: &str) -> Option<String> {
         return None;
     }
     Some(format!("{}://{}{}", to.scheme_str()?, to.authority()?, to.path().strip_suffix(path)?))
+}
+
+/// The headers in copied text: one "Name: value" on each line. Other lines are left out.
+#[uniffi::export]
+pub fn read_headers(text: String) -> Vec<ServerHeader> {
+    text.lines().filter_map(header_line).collect()
+}
+
+/// A header typed into two fields. It's read exactly as if "Name: value" had been pasted, also when either
+/// field got such a whole line, which is what Cloudflare's copy buttons give.
+#[uniffi::export]
+pub fn read_header(name: String, value: String) -> ServerHeader {
+    let line = header_line(&name);
+    let (name, own) = match line {
+        Some(h) => (h.name, h.value),
+        None => (visible(&name).trim_end_matches(':').trim().to_owned(), String::new()),
+    };
+    let (name, value) = match header_line(&value) {
+        Some(h) if name.is_empty() => (h.name, h.value),
+        Some(h) if h.name.eq_ignore_ascii_case(&name) => (name, h.value),
+        _ => (name, visible(&value)),
+    };
+    ServerHeader { name, value: if value.is_empty() { own } else { value } }
+}
+
+fn header_line(line: &str) -> Option<ServerHeader> {
+    let line = visible(line);
+    let (name, value) = line.split_once(':')?;
+    let (name, value) = (name.trim(), value.trim());
+    // A web address isn't a header.
+    let fine = HeaderName::from_bytes(name.as_bytes()).is_ok() && !value.is_empty() && !value.starts_with("//");
+    fine.then(|| ServerHeader { name: name.to_owned(), value: value.to_owned() })
+}
+
+/// Without the spaces around it, and the characters nobody can see that come along when copying from a page.
+fn visible(text: &str) -> String {
+    text.replace(['\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}'], "").trim().to_owned()
 }
 
 /// Drops empty rows, and refuses what can't be sent or would break the server's own sign-in.

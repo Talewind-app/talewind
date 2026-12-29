@@ -85,12 +85,12 @@ class BugReport(private val app: TalewindApp) {
     }
 
     private fun servers(): String {
-        val books = app.library.books().groupBy { it.server }
-        val servers = app.servers.clients.value.keys.map { kind ->
-            val session = app.servers.session(kind)
-            val own = books[kind].orEmpty()
+        val books = app.library.books().groupBy { it.account }
+        val servers = app.servers.clients.value.keys.map { account ->
+            val session = app.servers.session(account)
+            val own = books[account].orEmpty()
             val synced = own.mapNotNull { it.lastSyncedAt }.maxOrNull()?.let { time(it * 1000) }
-            "${kind.label}: ${session?.serverUrl?.substringBefore(':')}, ${session?.addresses?.size} addresses, ${session?.headers?.size} extra headers, ${own.size} books, " +
+            "${session?.kind?.label}: ${session?.serverUrl?.substringBefore(':')}, ${session?.addresses?.size} addresses, ${session?.headers?.size} extra headers, ${own.size} books, " +
                 "${own.count { it.syncPending }} waiting to sync, last synced $synced"
         }
         val clouds = app.clouds.accounts.value.keys.map { "${it.label}: signed in" }

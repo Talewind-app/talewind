@@ -31,6 +31,8 @@ pub struct Book {
     pub last_played_at: Option<i64>,
     /// The server a streamed book comes from; `None` for a local file.
     pub server: Option<ServerKind>,
+    /// Which of the person's servers that is: the start of `uri`, as in `abs:<item id>`.
+    pub account: Option<String>,
     /// The server's id for the book.
     pub remote_item: Option<String>,
     /// The position changed here and the server hasn't been told yet.
@@ -98,10 +100,11 @@ PRAGMA synchronous = NORMAL;
 pub(crate) fn row_to_book(r: &rusqlite::Row) -> rusqlite::Result<Book> {
     let uri: String = r.get(3)?;
     let remote_item: Option<String> = r.get(9)?;
-    let scheme = remote_item.as_ref().and_then(|_| uri.split(':').next());
+    let account = remote_item.as_ref().and_then(|_| uri.split(':').next()).map(str::to_owned);
     Ok(Book {
         id: r.get(0)?,
-        server: ServerKind::ALL.into_iter().find(|k| Some(k.scheme()) == scheme),
+        server: account.as_deref().and_then(ServerKind::of_account),
+        account,
         title: r.get(1)?,
         author: r.get(2)?,
         uri,
@@ -193,8 +196,8 @@ impl BookLibrary {
     }
 
     /// Adds a book streamed from a server, or returns the one already added for that item.
-    pub fn add_remote_book(&self, server: ServerKind, item_id: String, title: String, author: Option<String>, duration_secs: f64) -> Result<Book, LibraryError> {
-        let uri = format!("{}:{item_id}", server.scheme());
+    pub fn add_remote_book(&self, account: String, item_id: String, title: String, author: Option<String>, duration_secs: f64) -> Result<Book, LibraryError> {
+        let uri = format!("{account}:{item_id}");
         let c = self.conn.lock().unwrap();
         c.execute(
             "INSERT OR IGNORE INTO books (title, author, uri, duration, remote_item) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -203,11 +206,11 @@ impl BookLibrary {
         Ok(c.query_row(&format!("SELECT {BOOK_COLS} FROM books WHERE uri = ?1"), [uri], row_to_book)?)
     }
 
-    /// Forgets unsent progress, so one account's listening is never sent to another account.
-    pub fn clear_pending_sync(&self, server: ServerKind) -> Result<(), LibraryError> {
+    /// Forgets unsent progress, for an account that was signed out.
+    pub fn clear_pending_sync(&self, account: String) -> Result<(), LibraryError> {
         self.conn.lock().unwrap().execute(
             "UPDATE books SET sync_pending = 0, last_synced_at = NULL WHERE remote_item IS NOT NULL AND uri LIKE ?1",
-            [format!("{}:%", server.scheme())],
+            [format!("{account}:%")],
         )?;
         Ok(())
     }
@@ -384,11 +387,26 @@ mod tests {
     }
 
     #[test]
+    fn servers_of_one_kind_keep_their_books_apart() {
+        let lib = BookLibrary::open(":memory:".into()).unwrap();
+        let add = |account: &str| lib.add_remote_book(account.into(), "m:1".into(), "R".into(), None, 100.0).unwrap();
+        let (first, second) = (add("plex"), add("plex-1f"));
+        assert_ne!(first.id, second.id);
+        assert_eq!((second.server, second.account.as_deref(), second.remote_item.as_deref()), (Some(ServerKind::Plex), Some("plex-1f"), Some("m:1")));
+        for b in [&first, &second] {
+            lib.save_position(b.id, 5.0, 100.0, 1).unwrap();
+        }
+        lib.clear_pending_sync("plex".into()).unwrap();
+        assert!(!lib.book(first.id).unwrap().unwrap().sync_pending);
+        assert!(lib.book(second.id).unwrap().unwrap().sync_pending);
+    }
+
+    #[test]
     fn only_server_books_wait_for_sync() {
         let lib = BookLibrary::open(":memory:".into()).unwrap();
         let local = lib.add_book("L".into(), None, "u".into(), 100.0).unwrap();
-        let remote = lib.add_remote_book(ServerKind::Audiobookshelf, "item".into(), "R".into(), None, 100.0).unwrap();
-        assert_eq!(lib.add_remote_book(ServerKind::Audiobookshelf, "item".into(), "R".into(), None, 100.0).unwrap().id, remote.id);
+        let remote = lib.add_remote_book("abs".into(), "item".into(), "R".into(), None, 100.0).unwrap();
+        assert_eq!(lib.add_remote_book("abs".into(), "item".into(), "R".into(), None, 100.0).unwrap().id, remote.id);
         lib.save_position(local.id, 5.0, 100.0, 1).unwrap();
         lib.save_position(remote.id, 5.0, 100.0, 1).unwrap();
         assert!(!lib.book(local.id).unwrap().unwrap().sync_pending);

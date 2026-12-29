@@ -476,7 +476,7 @@ private fun MusicSignIn(music: Music) {
             keyboardActions = KeyboardActions(onDone = { defaultKeyboardAction(ImeAction.Done); if (ready) submit() }),
         )
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (showHeaders) HeaderForm(headers) else TextButton(onClick = { showHeaders = true }) { Text("Extra headers, such as for Cloudflare Access") }
+        if (showHeaders) HeaderForm(headers, "They're kept with this server once you've signed in.") else TextButton(onClick = { showHeaders = true }) { Text("Extra headers, such as for Cloudflare Access") }
         Button(onClick = submit, enabled = ready) { Text(if (busy) "Signing in…" else "Sign in") }
     }
 }

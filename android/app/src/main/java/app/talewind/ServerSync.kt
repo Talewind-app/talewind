@@ -49,7 +49,12 @@ private fun now(): Long = produceState(System.currentTimeMillis() / 1000) {
 
 /** For a library row: the server a book comes from, and whether its place is synced. Null for local books. */
 @Composable
-fun sourceAndSync(book: Book): String? = book.server?.let { "${it.label}, ${syncText(book, now())}" }
+fun sourceAndSync(book: Book): String? = if (book.server == null) null else {
+    val servers = LocalContext.current.talewind.servers
+    // Their names change as servers come and go.
+    servers.connections.collectAsState().value
+    "${servers.nameFor(book)}, ${syncText(book, now())}"
+}
 
 /** Syncs every server book now. Shows only when signed in to a server. */
 @Composable

@@ -29,10 +29,15 @@ import uniffi.talewind_core.ServerLibrary
 import uniffi.talewind_core.ServerSession
 import uniffi.talewind_core.browserSignIn
 import uniffi.talewind_core.finishBrowserSignIn
+import uniffi.talewind_core.serverAccountKind
 import uniffi.talewind_core.serverSignIn
 
 data class ServerUi(
     val kind: ServerKind,
+    /** Null for a server that's being added. */
+    val account: String? = null,
+    /** The list of all the servers shows while this is true. */
+    val listed: Boolean = false,
     /** The sign-in form shows while this is false. */
     val signedIn: Boolean = false,
     /** The address in use. */
@@ -76,28 +81,43 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     private val app = app.talewind
     private val servers = app.talewind.servers
     private val lib = app.library
-    private val _ui = MutableStateFlow(uiFor(servers.clients.value.keys.minByOrNull { it.ordinal } ?: ServerKind.AUDIOBOOKSHELF))
+    private val _ui = MutableStateFlow(start())
     val ui: StateFlow<ServerUi> = _ui
     private var nextPage = 0u
     private var nextGroups = 0u
     private var loading: Job? = null
     private var searching: Job? = null
 
-    private fun uiFor(kind: ServerKind): ServerUi {
-        val s = servers.session(kind)
-        val client = servers.client(kind)
-        // After a restore, what the backup knew saves some typing.
-        val hint = if (s == null) app.backups.hint(kind) else null
-        if (hint != null) return ServerUi(kind, addresses = hint.addresses, username = hint.username, headers = hint.headers)
-        return ServerUi(kind, client != null, s?.serverUrl.orEmpty(), s?.addresses.orEmpty(), s?.username.orEmpty(), s?.headers.orEmpty(), hasSeries = client?.hasSeries() == true)
+    /** The list, or the sign-in form if there's nothing to list. */
+    private fun start() = ServerUi(ServerKind.AUDIOBOOKSHELF, listed = servers.connections.value.isNotEmpty())
+
+    private fun uiFor(account: String): ServerUi {
+        val s = servers.session(account)
+        val client = servers.client(account)
+        val kind = s?.kind ?: serverAccountKind(account) ?: return start()
+        // After signing out or a restore, what's still known saves some typing.
+        if (s == null) return servers.hints()[account].let { ServerUi(kind, account, addresses = it?.addresses.orEmpty(), username = it?.username.orEmpty()) }
+        return ServerUi(kind, account, false, client != null, s.serverUrl, s.addresses, s.username, s.headers, hasSeries = client?.hasSeries() == true)
     }
 
-    fun show(kind: ServerKind) {
-        if (kind == _ui.value.kind) return
+    private fun go(to: ServerUi) {
         loading?.cancel()
         searching?.cancel()
-        _ui.value = uiFor(kind)
+        _ui.value = to
         open()
+    }
+
+    fun showAll() = go(start())
+
+    fun show(account: String) = go(uiFor(account))
+
+    /** Shows the form for another server. */
+    fun add(kind: ServerKind) = go(ServerUi(kind))
+
+    /** Takes a server that's signed out off the list. */
+    fun forget(account: String) {
+        servers.forget(account)
+        showAll()
     }
 
     fun signIn(addresses: List<String>, username: String, password: String, headers: List<ServerHeader>, onSignedIn: () -> Unit) {
@@ -110,8 +130,10 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     /** Signs in with a code that's entered on Plex's website or in Jellyfin. */
     fun signInWithCode(addresses: List<String>, headers: List<ServerHeader>, onSignedIn: () -> Unit) {
         val kind = _ui.value.kind
+        // One Plex account can have several servers. Signing in again is for the same one.
+        val have = (servers.all() - _ui.value.account.orEmpty()).values.mapNotNull { it.serverId }
         run {
-            val signIn = withContext(Dispatchers.IO) { CodeSignIn.start(kind, addresses, headers, servers.deviceId) }
+            val signIn = withContext(Dispatchers.IO) { CodeSignIn.start(kind, addresses, headers, servers.deviceId, have) }
             _ui.update { it.copy(code = signIn.code()) }
             while (true) {
                 delay(2000)
@@ -141,30 +163,22 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         val pending = servers.browserSignIn ?: return
         // The service's answer works only once.
         servers.browserSignIn = null
-        show(ServerKind.AUDIOBOOKSHELF)
+        if (_ui.value.run { listed || signedIn || kind != ServerKind.AUDIOBOOKSHELF }) add(ServerKind.AUDIOBOOKSHELF)
         run { finish(withContext(Dispatchers.IO) { finishBrowserSignIn(pending, url) }, onSignedIn) }
     }
 
     fun cancelCode() { loading?.cancel() }
 
     private suspend fun finish(session: ServerSession, onSignedIn: () -> Unit) {
-        val previous = servers.session(session.kind)
-        val hint = app.backups.hint(session.kind)
-        val before = previous?.run { userId to serverId } ?: hint?.run { userId to serverId }
-        withContext(Dispatchers.IO) {
-            // Progress waiting for one account must not go to another. The same one can have a new address.
-            if (before != null && before != session.userId to session.serverId) lib.clearPendingSync(session.kind)
-            servers.signedIn(session)
-            app.backups.forgetHint(session.kind)
-        }
-        _ui.value = uiFor(session.kind).copy(busy = true)
+        val account = withContext(Dispatchers.IO) { servers.signedIn(session) }
+        _ui.value = uiFor(account).copy(busy = true)
         onSignedIn()
         loadLibraries()
     }
 
     fun editConnection() {
         loading?.cancel()
-        val now = uiFor(_ui.value.kind)
+        val now = uiFor(_ui.value.account ?: return)
         _ui.update { it.copy(server = now.server, addresses = now.addresses, headers = now.headers, editing = true, checks = null, error = null, blockedByCloudflare = false) }
     }
 
@@ -197,20 +211,25 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Stores the headers right away, apart from the addresses that may be changing too. */
+    fun saveHeaders(headers: List<ServerHeader>) = run {
+        call { it.setConnection(emptyList(), headers) }
+        _ui.update { it.copy(headers = headers) }
+    }
+
     fun signOut() {
-        val kind = _ui.value.kind
-        val client = servers.client(kind) ?: return
-        val (addresses, headers) = uiFor(kind).run { addresses to headers }
+        val account = _ui.value.account ?: return
+        val client = servers.client(account) ?: return
         searching?.cancel()
         run {
             withContext(Dispatchers.IO) {
                 // Best effort: signing out works without the server too.
                 runCatching { client.syncAll(lib, null) }
                 runCatching { client.signOut() }
-                servers.signedOut(kind)
-                lib.clearPendingSync(kind)
+                servers.signedOut(account, keep = lib.books().any { it.account == account })
+                lib.clearPendingSync(account)
             }
-            _ui.value = ServerUi(kind, server = client.serverUrl(), addresses = addresses, headers = headers)
+            _ui.value = start()
         }
     }
 
@@ -315,7 +334,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun <T> call(block: (ServerClient) -> T): T {
-        val client = servers.client(_ui.value.kind) ?: throw CancellationException("Signed out")
+        val client = _ui.value.account?.let(servers::client) ?: throw CancellationException("Signed out")
         return withContext(Dispatchers.IO) { block(client) }
     }
 
@@ -334,7 +353,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
             block()
         } catch (e: ServerException.SessionExpired) {
             // Keeps the saved account, so its unsent progress survives signing in again.
-            _ui.update { uiFor(it.kind).copy(signedIn = false, error = e.message) }
+            _ui.update { ui -> ui.account?.let(::uiFor)?.copy(signedIn = false, error = e.message) ?: ui.copy(error = e.message) }
         } catch (e: ServerException) {
             _ui.update { it.copy(error = e.message, blockedByCloudflare = e is ServerException.CloudflareAccess) }
         }
