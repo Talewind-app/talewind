@@ -25,6 +25,7 @@ android {
         // The Rust core is only built for these. Without this, 32-bit phones could install Talewind but not open it.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         buildConfigField("String", "DROPBOX_APP_KEY", "\"${providers.gradleProperty("dropboxAppKey").getOrElse("")}\"")
+        buildConfigField("String", "ONEDRIVE_CLIENT_ID", "\"${providers.gradleProperty("onedriveClientId").getOrElse("")}\"")
         buildConfigField("String", "REPORT_REPO", "\"${providers.gradleProperty("reportRepo").getOrElse("")}\"")
         buildConfigField("String", "COMMIT", "\"$commit\"")
     }

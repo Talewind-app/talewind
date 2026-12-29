@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import uniffi.talewind_core.CloudKind
 import uniffi.talewind_core.LinkedFolder
 
-/** Where to find a cloud folder: in Dropbox, signed in to from here, or in another app. */
+/** Where to find a cloud folder: in a cloud signed in to from here, or in another app. */
 @Composable
 fun CloudFolderDialog(onDone: () -> Unit, onPick: (Uri?) -> Unit) {
     val links = LocalUriHandler.current

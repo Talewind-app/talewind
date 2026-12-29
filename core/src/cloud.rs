@@ -1,5 +1,5 @@
-//! Cloud storage that Talewind signs in to itself, because its own Android app doesn't share folders:
-//! Dropbox. This lists the folders and finds where to download the files.
+//! Cloud storage that Talewind signs in to itself, because their own Android apps don't share folders:
+//! Dropbox and OneDrive. This lists the folders and finds where to download the files.
 //!
 //! Files and folders go by their path, `/` between names and empty for the top. Calls block, so run
 //! them off the UI thread.
@@ -19,24 +19,48 @@ const DROPBOX_SIGN_IN: &str = "https://www.dropbox.com/oauth2/authorize";
 /// Where the browser sends the person back to. The same address is registered with Dropbox and
 /// in the Android manifest.
 const DROPBOX_REDIRECT: &str = "talewind://dropbox";
+const ONEDRIVE_API: &str = "https://graph.microsoft.com/v1.0";
+/// `common` takes personal accounts as well as those of work and school.
+const ONEDRIVE_SIGN_IN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0";
+const ONEDRIVE_REDIRECT: &str = "talewind://onedrive";
+/// Reading the person's own files, and staying signed in.
+const ONEDRIVE_SCOPE: &str = "Files.Read offline_access";
 /// A folder with thousands of files runs to several megabytes.
 const MAX_BODY: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum CloudKind {
     Dropbox,
+    OneDrive,
 }
 
 impl CloudKind {
     fn name(self) -> &'static str {
         match self {
             CloudKind::Dropbox => "Dropbox",
+            CloudKind::OneDrive => "OneDrive",
         }
     }
 
     fn redirect(self) -> &'static str {
         match self {
             CloudKind::Dropbox => DROPBOX_REDIRECT,
+            CloudKind::OneDrive => ONEDRIVE_REDIRECT,
+        }
+    }
+
+    fn api(self) -> &'static str {
+        match self {
+            CloudKind::Dropbox => DROPBOX_API,
+            CloudKind::OneDrive => ONEDRIVE_API,
+        }
+    }
+
+    /// Where to get tokens. Microsoft hands them out at another address than the files.
+    fn token_url(self, api: &str) -> String {
+        match self {
+            CloudKind::OneDrive if api == ONEDRIVE_API => format!("{ONEDRIVE_SIGN_IN}/token"),
+            _ => format!("{api}/oauth2/token"),
         }
     }
 }
@@ -95,21 +119,24 @@ pub struct CloudEntry {
 #[uniffi::export]
 pub fn cloud_sign_in_url(kind: CloudKind, client_id: String, verifier: String, state: String) -> String {
     let (id, back, state) = (encode(&client_id), encode(kind.redirect()), encode(&state));
-    match kind {
-        CloudKind::Dropbox => {
-            let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
-            format!(
-                "{DROPBOX_SIGN_IN}?response_type=code&token_access_type=offline&code_challenge_method=S256\
-                 &code_challenge={challenge}&client_id={id}&redirect_uri={back}&state={state}"
-            )
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
+    let page = match kind {
+        CloudKind::Dropbox => format!("{DROPBOX_SIGN_IN}?token_access_type=offline"),
+        // Without the question which account, a browser that's signed in to one would take that.
+        CloudKind::OneDrive => {
+            format!("{ONEDRIVE_SIGN_IN}/authorize?response_mode=query&prompt=select_account&scope={}", encode(ONEDRIVE_SCOPE))
         }
-    }
+    };
+    format!(
+        "{page}&response_type=code&code_challenge_method=S256&code_challenge={challenge}\
+         &client_id={id}&redirect_uri={back}&state={state}"
+    )
 }
 
 /// Which service a browser came back from, or `None` if the address is something else.
 #[uniffi::export]
 pub fn cloud_kind_of_redirect(url: String) -> Option<CloudKind> {
-    [CloudKind::Dropbox].into_iter().find(|k| {
+    [CloudKind::Dropbox, CloudKind::OneDrive].into_iter().find(|k| {
         // Browsers may add a slash.
         url.strip_prefix(k.redirect()).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
     })
@@ -118,10 +145,10 @@ pub fn cloud_kind_of_redirect(url: String) -> Option<CloudKind> {
 /// Turns the address the browser came back with into a session.
 #[uniffi::export]
 pub fn cloud_finish_sign_in(kind: CloudKind, client_id: String, url: String, verifier: String, state: String) -> Result<CloudSession> {
-    finish(kind, client_id, &url, &verifier, &state, DROPBOX_API)
+    finish(kind, client_id, &url, &verifier, &state, kind.api())
 }
 
-fn finish(kind: CloudKind, client_id: String, url: &str, verifier: &str, state: &str, dropbox: &str) -> Result<CloudSession> {
+fn finish(kind: CloudKind, client_id: String, url: &str, verifier: &str, state: &str, api: &str) -> Result<CloudSession> {
     let failed = |detail: &str| CloudError::SignInFailed { kind: kind.name(), detail: detail.to_owned() };
     let got = answer_in(url);
     let get = |name: &str| got.get(name).filter(|v| !v.is_empty()).cloned();
@@ -133,29 +160,25 @@ fn finish(kind: CloudKind, client_id: String, url: &str, verifier: &str, state: 
     let mut session = CloudSession {
         kind,
         client_id,
-        api: dropbox.to_owned(),
+        api: api.to_owned(),
         account: String::new(),
         access_token: String::new(),
         refresh_token: None,
         expires_at: None,
     };
-    match kind {
-        CloudKind::Dropbox => {
-            let code = get("code").ok_or_else(|| failed(&get("error").unwrap_or_default()))?;
-            let form = [
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("code_verifier", verifier),
-                ("client_id", &session.client_id.clone()),
-                ("redirect_uri", kind.redirect()),
-            ];
-            let (status, body) = send(&agent, kind, &format!("{dropbox}/oauth2/token"), None, Body::Form(&form))?;
-            if status != 200 {
-                return Err(failed(&body.to_string()));
-            }
-            take_tokens(&mut session, &body)?;
-        }
+    let code = get("code").ok_or_else(|| failed(&get("error").unwrap_or_default()))?;
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("code_verifier", verifier),
+        ("client_id", &session.client_id.clone()),
+        ("redirect_uri", kind.redirect()),
+    ];
+    let (status, body) = send(&agent, kind, &kind.token_url(api), None, Body::Form(&form))?;
+    if status != 200 {
+        return Err(failed(&body.to_string()));
     }
+    take_tokens(&mut session, &body)?;
     let client = CloudClient { agent, session: Mutex::new(session), store: None };
     let account = client.account()?;
     let mut session = client.session.into_inner().unwrap();
@@ -184,7 +207,8 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Reads Dropbox's answer to a sign-in or a refresh. A refresh keeps the refresh token.
+/// Reads the answer to a sign-in or a refresh. After a refresh, Dropbox keeps the refresh token and
+/// Microsoft sends a new one.
 fn take_tokens(s: &mut CloudSession, body: &Value) -> Result<()> {
     s.access_token = text(&body["access_token"]).ok_or(CloudError::BadResponse { kind: s.kind.name() })?;
     s.refresh_token = text(&body["refresh_token"]).or(s.refresh_token.take());
@@ -193,6 +217,8 @@ fn take_tokens(s: &mut CloudSession, body: &Value) -> Result<()> {
 }
 
 enum Body<'a> {
+    /// Only asks.
+    None,
     Json(Value),
     Form(&'a [(&'a str, &'a str)]),
 }
@@ -211,6 +237,7 @@ fn send(agent: &Agent, kind: CloudKind, url: &str, token: Option<&str>, body: Bo
         req = req.header("Authorization", format!("Bearer {t}"));
     }
     let sent = match body {
+        Body::None => agent.run(req.method("GET").body(()).map_err(bad)?),
         Body::Json(v) => agent.run(req.method("POST").header("Content-Type", "application/json").body(v.to_string()).map_err(bad)?),
         Body::Form(fields) => {
             let text = fields.iter().map(|(k, v)| format!("{k}={}", encode(v))).collect::<Vec<_>>().join("&");
@@ -244,36 +271,39 @@ impl CloudClient {
 
     /// Everything in a folder.
     pub fn list(&self, path: String) -> Result<Vec<CloudEntry>> {
-        let mut entries = Vec::new();
-        let mut page = self.dropbox("/2/files/list_folder", json!({ "path": path, "limit": 2000 }))?;
-        loop {
-            for e in page["entries"].as_array().ok_or_else(|| self.bad_response())? {
-                entries.extend(entry(&path, e));
-            }
-            if page["has_more"] != true {
-                break;
-            }
-            page = self.dropbox("/2/files/list_folder/continue", json!({ "cursor": page["cursor"] }))?;
+        match self.kind() {
+            CloudKind::Dropbox => self.list_dropbox(&path),
+            CloudKind::OneDrive => self.list_onedrive(&path),
         }
-        Ok(entries)
     }
 
     /// Looks up one file.
     pub fn file(&self, path: String) -> Result<CloudEntry> {
-        let found = self.dropbox("/2/files/get_metadata", json!({ "path": path }))?;
         let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
-        entry(folder, &found).ok_or_else(|| self.bad_response())
+        let found = match self.kind() {
+            CloudKind::Dropbox => entry(folder, &self.post("/2/files/get_metadata", json!({ "path": path }))?),
+            CloudKind::OneDrive => onedrive_entry(folder, &self.get(&onedrive_item(&path))?),
+        };
+        found.ok_or_else(|| self.bad_response())
     }
 
-    /// An address the file can be downloaded from, without signing in, for the next few hours. Ask
+    /// An address the file can be downloaded from, without signing in, for the next hour or so. Ask
     /// again for each download.
     pub fn download_url(&self, path: String) -> Result<String> {
-        text(&self.dropbox("/2/files/get_temporary_link", json!({ "path": path }))?["link"]).ok_or_else(|| self.bad_response())
+        let link = match self.kind() {
+            CloudKind::Dropbox => text(&self.post("/2/files/get_temporary_link", json!({ "path": path }))?["link"]),
+            CloudKind::OneDrive => text(&self.get(&onedrive_item(&path))?["@microsoft.graph.downloadUrl"]),
+        };
+        link.ok_or_else(|| self.bad_response())
     }
 
     /// Makes the service forget this sign-in. The app forgets it whether or not this works.
+    /// Microsoft has no way for an app to do this; people can in their account's settings.
     pub fn sign_out(&self) -> Result<()> {
-        self.dropbox("/2/auth/token/revoke", Value::Null).map(|_| ())
+        match self.kind() {
+            CloudKind::Dropbox => self.post("/2/auth/token/revoke", Value::Null).map(|_| ()),
+            CloudKind::OneDrive => Ok(()),
+        }
     }
 }
 
@@ -287,30 +317,76 @@ impl CloudClient {
     }
 
     fn account(&self) -> Result<String> {
-        Ok(text(&self.dropbox("/2/users/get_current_account", Value::Null)?["email"]).unwrap_or_default())
+        Ok(match self.kind() {
+            CloudKind::Dropbox => text(&self.post("/2/users/get_current_account", Value::Null)?["email"]),
+            // Says whose files these are without asking to read the person's profile too.
+            CloudKind::OneDrive => {
+                let user = &self.get("/me/drive")?["owner"]["user"];
+                text(&user["email"]).or_else(|| text(&user["displayName"]))
+            }
+        }
+        .unwrap_or_default())
     }
 
-    /// Asks Dropbox, again after a moment if it's busy, as going through a big folder can make it.
-    fn dropbox(&self, call: &str, args: Value) -> Result<Value> {
+    fn list_dropbox(&self, path: &str) -> Result<Vec<CloudEntry>> {
+        let mut entries = Vec::new();
+        let mut page = self.post("/2/files/list_folder", json!({ "path": path, "limit": 2000 }))?;
+        loop {
+            for e in page["entries"].as_array().ok_or_else(|| self.bad_response())? {
+                entries.extend(entry(path, e));
+            }
+            if page["has_more"] != true {
+                return Ok(entries);
+            }
+            page = self.post("/2/files/list_folder/continue", json!({ "cursor": page["cursor"] }))?;
+        }
+    }
+
+    fn list_onedrive(&self, path: &str) -> Result<Vec<CloudEntry>> {
+        let mut entries = Vec::new();
+        let colon = if path.is_empty() { "" } else { ":" };
+        let mut call = format!("{}{colon}/children?$top=1000&$select=name,size,file,folder,remoteItem,specialFolder", onedrive_item(path));
+        loop {
+            let page = self.get(&call)?;
+            entries.extend(page["value"].as_array().ok_or_else(|| self.bad_response())?.iter().filter_map(|e| onedrive_entry(path, e)));
+            let Some(next) = text(&page["@odata.nextLink"]) else { return Ok(entries) };
+            // A whole address. The sign-in goes along, so it mustn't lead anywhere else.
+            let api = self.session.lock().unwrap().api.clone();
+            call = next.strip_prefix(&api).filter(|rest| rest.starts_with('/')).ok_or_else(|| self.bad_response())?.to_owned();
+        }
+    }
+
+    fn post(&self, call: &str, args: Value) -> Result<Value> {
+        self.ask(call, Some(&args))
+    }
+
+    fn get(&self, call: &str) -> Result<Value> {
+        self.ask(call, None)
+    }
+
+    /// Asks the service, again after a moment if it's busy, as going through a big folder can make it.
+    fn ask(&self, call: &str, args: Option<&Value>) -> Result<Value> {
         let mut waits = BUSY_WAITS.iter();
         loop {
-            match (self.ask_dropbox(call, &args), waits.next()) {
+            match (self.ask_once(call, args), waits.next()) {
                 (Err(CloudError::Unreachable { detail, .. }), Some(wait)) if detail.parse::<u16>().is_ok() => std::thread::sleep(*wait),
                 (answer, _) => return answer,
             }
         }
     }
 
-    fn ask_dropbox(&self, call: &str, args: &Value) -> Result<Value> {
-        let name = self.kind().name();
+    fn ask_once(&self, call: &str, args: Option<&Value>) -> Result<Value> {
+        let kind = self.kind();
+        let name = kind.name();
         let mut refreshed = false;
         loop {
             let s = self.fresh_session()?;
-            let (status, body) = send(&self.agent, s.kind, &format!("{}{call}", s.api), Some(&s.access_token), Body::Json(args.clone()))?;
+            let body = args.map_or(Body::None, |a| Body::Json(a.clone()));
+            let (status, body) = send(&self.agent, kind, &format!("{}{call}", s.api), Some(&s.access_token), body)?;
             let why = body["error_summary"].as_str().unwrap_or_default();
             match status {
                 200 => return Ok(body),
-                401 if why.starts_with("expired_access_token") && !refreshed => {
+                401 if (kind == CloudKind::OneDrive || why.starts_with("expired_access_token")) && !refreshed => {
                     refreshed = true;
                     let mut current = self.session.lock().unwrap();
                     // Another request may have refreshed it meanwhile.
@@ -319,6 +395,7 @@ impl CloudClient {
                     }
                 }
                 401 => return Err(CloudError::SignedOut { kind: name }),
+                404 if kind == CloudKind::OneDrive => return Err(CloudError::NotFound { kind: name }),
                 409 if why.contains("not_found") => return Err(CloudError::NotFound { kind: name }),
                 _ => return Err(CloudError::Refused { kind: name, code: status.into() }),
             }
@@ -338,7 +415,7 @@ impl CloudClient {
         let signed_out = CloudError::SignedOut { kind: s.kind.name() };
         let Some(token) = &s.refresh_token else { return Err(signed_out) };
         let form = [("grant_type", "refresh_token"), ("refresh_token", token), ("client_id", &s.client_id)];
-        let (status, body) = send(&self.agent, s.kind, &format!("{}/oauth2/token", s.api), None, Body::Form(&form))?;
+        let (status, body) = send(&self.agent, s.kind, &s.kind.token_url(&s.api), None, Body::Form(&form))?;
         match status {
             200 => take_tokens(s, &body)?,
             400 | 401 => return Err(signed_out),
@@ -357,6 +434,25 @@ fn entry(folder: &str, e: &Value) -> Option<CloudEntry> {
     Some(CloudEntry { name, path, is_folder: e[".tag"] == "folder", size: e["size"].as_i64().unwrap_or(0) })
 }
 
+/// Where Microsoft keeps a file or folder.
+fn onedrive_item(path: &str) -> String {
+    let names: String = path.split('/').filter(|n| !n.is_empty()).map(|n| format!("/{}", encode(n))).collect();
+    if names.is_empty() { "/me/drive/root".into() } else { format!("/me/drive/root:{names}") }
+}
+
+/// `None` for what can't be opened by its path or isn't a file: folders shared by others, notebooks,
+/// and the Personal Vault, which is locked for apps and would end the look through the whole drive.
+fn onedrive_entry(folder: &str, e: &Value) -> Option<CloudEntry> {
+    let name = text(&e["name"])?;
+    let is_folder = !e["folder"].is_null();
+    let vault = e["specialFolder"]["name"] == "vault" || (folder.is_empty() && is_folder && name == "Personal Vault");
+    if vault || !e["remoteItem"].is_null() || (!is_folder && e["file"].is_null()) {
+        return None;
+    }
+    let path = format!("{folder}/{name}");
+    Some(CloudEntry { name, path, is_folder, size: if is_folder { 0 } else { e["size"].as_i64().unwrap_or(0) } })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,7 +461,11 @@ mod tests {
 
     /// Answers one request per entry, in order, and hands back what was asked.
     fn serve(answers: Vec<(u16, Value)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        serve_at("127.0.0.1:0", answers)
+    }
+
+    fn serve_at(address: &str, answers: Vec<(u16, Value)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind(address).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let asked = std::thread::spawn(move || {
             answers
@@ -495,5 +595,76 @@ mod tests {
         assert_eq!(c.file("/x".into()).unwrap().name, "x");
         assert!(matches!(c.file("/x".into()), Err(CloudError::Unreachable { .. })));
         assert!(matches!(c.list("".into()), Err(CloudError::SignedOut { .. })));
+    }
+
+    #[test]
+    fn signs_in_to_onedrive() {
+        let url = cloud_sign_in_url(CloudKind::OneDrive, "k".into(), "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(), "s".into());
+        assert!(url.starts_with("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?"));
+        assert!(url.contains("scope=Files.Read%20offline_access&"));
+        assert!(url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&"));
+        assert!(url.contains("redirect_uri=talewind%3A%2F%2Fonedrive&state=s"));
+        assert_eq!(cloud_kind_of_redirect("talewind://onedrive/?code=1".into()), Some(CloudKind::OneDrive));
+        assert_eq!(CloudKind::OneDrive.token_url(ONEDRIVE_API), "https://login.microsoftonline.com/common/oauth2/v2.0/token");
+
+        let (base, asked) = serve(vec![
+            (200, json!({ "access_token": "a", "refresh_token": "r", "expires_in": 3600 })),
+            (200, json!({ "owner": { "user": { "displayName": "Ann", "email": "ann@example.com" } } })),
+        ]);
+        let s = finish(CloudKind::OneDrive, "app".into(), "talewind://onedrive?code=c&state=st", "ver", "st", &base).ok().unwrap();
+        assert_eq!((s.account.as_str(), s.access_token.as_str(), s.refresh_token.as_deref()), ("ann@example.com", "a", Some("r")));
+        assert!(asked.join().unwrap()[1].starts_with("GET /me/drive "));
+    }
+
+    /// Like `serve`, for answers that have to name the server's own address, as `BASE`.
+    fn serve_pages(answers: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let answers = answers.into_iter().map(|(status, body)| (status, serde_json::from_str(&body.replace("BASE", &base)).unwrap())).collect();
+        serve_at(&base["http://".len()..], answers)
+    }
+
+    #[test]
+    fn lists_a_long_onedrive_folder_and_keeps_the_new_refresh_token() {
+        let (base, asked) = serve_pages(vec![
+            (401, r#"{ "error": { "code": "InvalidAuthenticationToken" } }"#.into()),
+            (200, r#"{ "access_token": "new", "refresh_token": "r2", "expires_in": 3600 }"#.into()),
+            (200, r#"{ "value": [{ "name": "Dune", "size": 99, "folder": {} }, { "name": "Notes", "package": {} },
+                { "name": "Theirs", "folder": {}, "remoteItem": {} }], "@odata.nextLink": "BASE/me/more?$skiptoken=x" }"#.into()),
+            (200, r#"{ "value": [{ "name": "é #1.m4b", "size": 7, "file": {} }] }"#.into()),
+        ]);
+        let (c, saved) = client(CloudKind::OneDrive, base);
+        assert_eq!(
+            c.list("/My Books/50%".into()).unwrap(),
+            [
+                CloudEntry { name: "Dune".into(), path: "/My Books/50%/Dune".into(), is_folder: true, size: 0 },
+                CloudEntry { name: "é #1.m4b".into(), path: "/My Books/50%/é #1.m4b".into(), is_folder: false, size: 7 },
+            ]
+        );
+        let asked = asked.join().unwrap();
+        assert!(asked[0].starts_with("GET /me/drive/root:/My%20Books/50%25:/children?$top=1000&"));
+        assert!(asked[2].to_lowercase().contains("bearer new"));
+        assert!(asked[3].starts_with("GET /me/more?$skiptoken=x "));
+        assert_eq!(*saved.0.lock().unwrap(), ["new"]);
+        assert_eq!(c.session.lock().unwrap().refresh_token.as_deref(), Some("r2"));
+    }
+
+    #[test]
+    fn onedrive_keeps_the_sign_in_to_itself_and_says_why_it_fails() {
+        let (base, asked) = serve(vec![
+            (200, json!({ "value": [{ "name": "Personal Vault", "folder": {} }, { "name": "Tresor", "folder": {}, "specialFolder": { "name": "vault" } }] })),
+            (200, json!({ "value": [], "@odata.nextLink": "https://example.com/me/more" })),
+            (200, json!({ "name": "x.mp3", "file": {}, "@microsoft.graph.downloadUrl": "https://example.com/x" })),
+            (404, json!({ "error": { "code": "itemNotFound" } })),
+            (403, json!({ "error": { "code": "accessDenied" } })),
+        ]);
+        let (c, _) = client(CloudKind::OneDrive, base);
+        assert_eq!(c.list("".into()).unwrap(), []);
+        assert!(matches!(c.list("".into()), Err(CloudError::BadResponse { .. })));
+        assert_eq!(c.download_url("/x.mp3".into()).unwrap(), "https://example.com/x");
+        assert!(matches!(c.file("/gone.mp3".into()), Err(CloudError::NotFound { .. })));
+        assert!(matches!(c.file("/no.mp3".into()), Err(CloudError::Refused { code: 403, .. })));
+        assert!(asked.join().unwrap()[0].starts_with("GET /me/drive/root/children?"));
     }
 }
