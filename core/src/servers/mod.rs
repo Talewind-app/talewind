@@ -75,8 +75,14 @@ pub enum ServerError {
     CloudflareAccess,
     #[error("The username or password is wrong.")]
     BadCredentials,
-    #[error("This server only allows single sign-on, which Talewind doesn't support yet.")]
+    #[error("This server only allows single sign-on, so use the button for that.")]
     PasswordSignInDisabled,
+    #[error("Single sign-on is turned off on this server. Use your username and password.")]
+    SingleSignOnDisabled,
+    #[error("The server doesn't know Talewind yet. Its admin has to add {address} to \"Allowed Mobile Redirect URIs\" in Audiobookshelf's authentication settings.")]
+    AppNotAllowed { address: &'static str },
+    #[error("The sign-in didn't work, or took too long. Try again.")]
+    SingleSignOnFailed,
     #[error("Quick Connect is turned off on this server. Use your username and password.")]
     CodeSignInDisabled,
     #[error("The code has expired. Get a new one.")]
@@ -368,6 +374,35 @@ pub fn server_sign_in(
         ServerKind::Plex => Err(ServerError::PasswordSignInDisabled),
     }?;
     with_addresses(session, &all, headers)
+}
+
+/// A sign-in that goes on in the browser.
+#[derive(Clone, uniffi::Record)]
+pub struct BrowserSignIn {
+    /// The page to open.
+    pub url: String,
+    /// What finishing needs. Holds secrets: keep it in encrypted storage, as Android may close the app meanwhile.
+    pub pending: String,
+}
+
+/// Starts signing in to Audiobookshelf through the service that the server leaves that to.
+#[uniffi::export]
+pub fn browser_sign_in(addresses: Vec<String>, headers: Vec<ServerHeader>, device_id: String) -> Result<BrowserSignIn> {
+    let (door, all) = find_door(ServerKind::Audiobookshelf, &addresses, headers.clone(), &device_id)?;
+    audiobookshelf::start_browser(door, &all, &clean_headers(headers)?)
+}
+
+/// Whether the browser came back to this address from such a sign-in.
+#[uniffi::export]
+pub fn is_browser_sign_in(url: String) -> bool {
+    // Browsers may add a slash.
+    url.strip_prefix(audiobookshelf::REDIRECT).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+}
+
+/// Turns the address the browser came back with into a session.
+#[uniffi::export]
+pub fn finish_browser_sign_in(pending: String, url: String) -> Result<ServerSession> {
+    audiobookshelf::finish_browser(&pending, &url)
 }
 
 /// The rest of what was filled in, for a session that only knows the door it came through.
@@ -961,6 +996,8 @@ fn own_headers(s: &ServerSession) -> Vec<(&'static str, String)> {
 struct Reply {
     status: StatusCode,
     location: Option<String>,
+    /// As `name=value`.
+    cookies: Vec<String>,
     body: String,
 }
 
@@ -995,15 +1032,17 @@ fn exchange(
     let mut res = sent.map_err(unreachable)?;
     let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let location = header("location").filter(|_| res.status().is_redirection());
+    let cookies = res.headers().get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()?.split(';').next().map(|c| c.trim().to_owned())).collect();
     let asks_cloudflare = header("www-authenticate").is_some_and(|v| v.contains("Cloudflare-Access"));
     let status = res.status();
     let body = res.body_mut().with_config().limit(MAX_BODY).read_to_string().map_err(unreachable)?;
-    if location.as_deref().is_some_and(|l| l.contains(".cloudflareaccess.com/"))
+    // Cloudflare can also be the service a server's own single sign-on goes through.
+    if location.as_deref().is_some_and(|l| l.contains(".cloudflareaccess.com/") && !l.contains("/access/sso/oidc/"))
         || (matches!(status.as_u16(), 401 | 403) && (asks_cloudflare || body.contains("Cloudflare Access") || body.contains("cloudflareaccess.com")))
     {
         return Err(ServerError::CloudflareAccess);
     }
-    Ok(Reply { status, location, body })
+    Ok(Reply { status, location, cookies, body })
 }
 
 pub(crate) fn agent() -> Agent {

@@ -108,6 +108,14 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         vm.showPlayer.value = false
         screen = Screen.Podcasts
     }
+    val cameBack by app.servers.browserCameBack.collectAsState()
+    LaunchedEffect(cameBack) {
+        val url = cameBack ?: return@LaunchedEffect
+        app.servers.browserCameBack.value = null
+        vm.showPlayer.value = false
+        screen = Screen.Server
+        servers.finishInBrowser(url) { vm.syncWithServers() }
+    }
     OfferCrashReport { screen = Screen.Report }
     val toLibrary = { screen = Screen.Library }
     when {

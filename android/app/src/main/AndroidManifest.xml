@@ -171,7 +171,7 @@
                 <data android:mimeType="application/ogg" />
             </intent-filter>
         </activity>
-        <!-- The browser comes back here after a sign-in. The address is also in core/src/cloud.rs. -->
+        <!-- The browser comes back here after a sign-in. The addresses are also in core/src/cloud.rs and core/src/servers/audiobookshelf.rs. -->
         <activity
             android:name=".CloudSignInActivity"
             android:excludeFromRecents="true"
@@ -184,6 +184,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="talewind" android:host="dropbox" />
+                <data android:scheme="talewind" android:host="audiobookshelf" />
             </intent-filter>
         </activity>
         <!-- Only Android's folder picker holds this permission; other apps get what the person picks there. -->

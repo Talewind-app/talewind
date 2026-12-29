@@ -39,6 +39,14 @@ class ServerAccounts(context: Context) {
         prefs.getString("device", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("device", it).apply() }
     }
 
+    /** The address a browser came back with from a single sign-on, for the screen to go on with. */
+    val browserCameBack = MutableStateFlow<String?>(null)
+
+    /** What finishing that needs. Android may close the app while the browser is open. */
+    var browserSignIn: String?
+        get() = prefs.getString("browser", null)?.let { runCatching { Secrets.decrypt(it) }.getOrNull() }
+        set(value) = prefs.edit().putString("browser", value?.let(Secrets::encrypt)).apply()
+
     init { ServerKind.entries.forEach { kind -> load(kind)?.let(::activate) } }
 
     fun client(kind: ServerKind): ServerClient? = _clients.value[kind]

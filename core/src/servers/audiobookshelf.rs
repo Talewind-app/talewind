@@ -3,10 +3,14 @@
 
 use super::*;
 use base64::engine::general_purpose::STANDARD;
+use crate::cloud::answer_in;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 /// Refresh a token this long before it expires.
 const EXPIRY_MARGIN_SECS: i64 = 120;
+/// Where the browser goes after signing in. The app's manifest has it too, and a server's admin has to allow it.
+pub(super) const REDIRECT: &str = "talewind://audiobookshelf";
 const MAX_AUTHORS_SEARCHED: usize = 3;
 
 fn bad() -> ServerError {
@@ -34,7 +38,12 @@ pub(super) fn sign_in(mut door: Door, username: &str, password: &str) -> Result<
         401 => return Err(ServerError::BadCredentials),
         status => return Err(ServerError::Refused { kind: door.kind.name(), status }),
     }
-    let body: Value = serde_json::from_str(&reply.body).map_err(|_| bad())?;
+    signed_in(door, &reply.body)
+}
+
+/// The session in the server's answer to a sign-in.
+fn signed_in(door: Door, body: &str) -> Result<ServerSession> {
+    let body: Value = serde_json::from_str(body).map_err(|_| bad())?;
     let user = &body["user"];
     let refresh_token = text(&user["refreshToken"]);
     // Without a refresh token the hourly one is no use: older servers' permanent token is.
@@ -49,6 +58,69 @@ pub(super) fn sign_in(mut door: Door, username: &str, password: &str) -> Result<
     );
     session.refresh_token = refresh_token;
     Ok(session)
+}
+
+/// Asks the server where to sign in. It remembers the sign-in by its cookies for ten minutes.
+pub(super) fn start_browser(mut door: Door, addresses: &[String], headers: &[ServerHeader]) -> Result<BrowserSignIn> {
+    let status = probe(&mut door, TIMEOUT)?;
+    if !status["authMethods"].as_array().is_some_and(|all| all.iter().any(|m| m == "openid")) {
+        return Err(ServerError::SingleSignOnDisabled);
+    }
+    let (verifier, state) = (random()?, random()?);
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
+    let url = format!(
+        "{}/auth/openid?response_type=code&code_challenge_method=S256&code_challenge={challenge}&redirect_uri={}&state={state}",
+        door.base,
+        encode(REDIRECT)
+    );
+    let reply = exchange(&door.agent, door.kind, Method::GET, &url, &door.headers, &[], None, TIMEOUT)?;
+    if reply.status == StatusCode::BAD_REQUEST && reply.body.contains("redirect_uri") {
+        return Err(ServerError::AppNotAllowed { address: REDIRECT });
+    }
+    let url = match reply.location {
+        // Whatever the server says, only a web page may open.
+        Some(l) if l.starts_with("https://") || l.starts_with("http://") => l,
+        _ => return Err(ServerError::Refused { kind: door.kind.name(), status: reply.status.as_u16() }),
+    };
+    let pairs = |all: &[ServerHeader]| all.iter().map(|h| json!([h.name, h.value])).collect::<Vec<_>>();
+    let pending = json!({
+        "base": door.base, "device": door.device_id, "door_headers": pairs(&door.headers),
+        "addresses": addresses, "headers": pairs(headers),
+        "cookies": reply.cookies.join("; "), "verifier": verifier, "state": state,
+    });
+    Ok(BrowserSignIn { url, pending: pending.to_string() })
+}
+
+pub(super) fn finish_browser(pending: &str, url: &str) -> Result<ServerSession> {
+    let failed = || ServerError::SingleSignOnFailed;
+    let p: Value = serde_json::from_str(pending).map_err(|_| failed())?;
+    let own = |name: &str| text(&p[name]).ok_or_else(failed);
+    let got = answer_in(url);
+    let state = own("state")?;
+    // Another app could open this address too, to have its own account used here.
+    if got.get("state") != Some(&state) {
+        return Err(failed());
+    }
+    let code = got.get("code").filter(|c| !c.is_empty() && *c != "undefined").ok_or_else(failed)?;
+    let headers = |name: &str| -> Vec<ServerHeader> {
+        let all = p[name].as_array().map(Vec::as_slice).unwrap_or_default();
+        all.iter().filter_map(|h| Some(ServerHeader { name: text(&h[0])?, value: text(&h[1])? })).collect()
+    };
+    let door = Door::new(ServerKind::Audiobookshelf, &own("base")?, headers("door_headers"), own("device")?)?;
+    let url = format!("{}/auth/openid/callback?state={}&code={}&code_verifier={}", door.base, encode(&state), encode(code), own("verifier")?);
+    let reply = exchange(&door.agent, door.kind, Method::GET, &url, &door.headers, &[("Cookie", own("cookies")?)], None, TIMEOUT)?;
+    // A sign-in that didn't work is sent on to the server's own sign-in page.
+    if !reply.status.is_success() {
+        return Err(failed());
+    }
+    let addresses: Vec<String> = p["addresses"].as_array().into_iter().flatten().filter_map(text).collect();
+    with_addresses(signed_in(door, &reply.body)?, &addresses, headers("headers"))
+}
+
+fn random() -> Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| ServerError::SingleSignOnFailed)?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 pub(super) fn expires_soon(s: &ServerSession) -> bool {

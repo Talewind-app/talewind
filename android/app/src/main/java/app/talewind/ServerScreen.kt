@@ -177,6 +177,11 @@ private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () ->
         } else {
             Button(onClick = submit, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text(if (ui.busy) "Signing in…" else "Sign in") }
         }
+        if (ui.kind == ServerKind.AUDIOBOOKSHELF) {
+            OutlinedButton(onClick = { autofill?.cancel(); servers.signInWithBrowser(listOf(server, second), headers.toHeaders()) }, enabled = !ui.busy && server.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                Text("Use single sign-on")
+            }
+        }
         if (ui.kind == ServerKind.JELLYFIN) {
             OutlinedButton(onClick = useCode, enabled = !ui.busy && server.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Use Quick Connect") }
         }
