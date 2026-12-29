@@ -27,8 +27,16 @@ The addresses of songs and covers hold the sign-in, so they never go to the noti
 ## Backups
 Settings > *Backup* writes the library, places, bookmarks, podcasts and settings to one file, in any app that shows up in Android's file picker.  `core/src/backup.rs` makes and reads it.  It has no audio and no sign-ins: of a server it only keeps the addresses, the username and the names of extra headers.  On another phone the same audio files have other addresses, so restored books wait for their files, and are recognized by name and length when they're added again.
 
-## Bug reports
-Settings > *Report a problem* collects the version, the phone, the state of downloads and syncing, the last crash or freeze, and the app's log. `core/src/report.rs` takes out sign-ins, addresses, e-mail addresses and book names, and the person can read the result before sending it. Reports become issues in the public GitHub repository in `reportRepo` in `android/gradle.properties`: the app opens a new issue and copies the report, which the person pastes there. While that's empty, the share menu opens instead. New log lines go through `AppLog` and name books by number.
+## Feedback
+Settings > *Send feedback* takes problem reports and ideas. An idea goes with the versions of Talewind and Android only. A problem report collects the version, the phone, the state of downloads and syncing, the last crash or freeze, and the app's log. `core/src/report.rs` takes out sign-ins, addresses, e-mail addresses and book names, and the person can read the result before sending it. Both become issues in the public GitHub repository in `reportRepo` in `android/gradle.properties`. The app sends them to the service in `feedbackService`, so nobody needs a GitHub account. When that's empty or doesn't answer, the app can open a new issue instead and copy the report, which the person pastes there. While `reportRepo` is empty, the share menu opens. New log lines go through `AppLog` and name books by number.
+
+### Feedback service
+`feedback/` is a small [Cloudflare Worker](https://developers.cloudflare.com/workers/) that creates the issues. It's open to anyone, so it takes at most 5 reports an hour and 10 a day from one sender, and 60 a day in all (`worker.js` has the numbers). It keeps no internet addresses, only a scrambled form of them for a day.
+
+- Tests: `node --test` in `feedback/`, with Node 22 or later.
+- Put it online: `npx wrangler deploy` in `feedback/`.
+- It needs a fine-grained GitHub token for the feedback repository only, with *Issues: Read and write*, as the secret `GITHUB_TOKEN`: `npx wrangler secret put GITHUB_TOKEN`, or the Worker's settings on Cloudflare. It never goes in the app or in this repository.
+- Opening its address shows `"ready":true` once the token is set. When the token expires, sending fails and Cloudflare's log says 401: make a new one and set it again.
 
 ## Single sign-on for Audiobookshelf
 Servers > Audiobookshelf > *Use single sign-on* signs in on the page of the service the server uses, in the browser.  The server's admin has to allow Talewind first: in Audiobookshelf's authentication settings, add `talewind://audiobookshelf` to *Allowed Mobile Redirect URIs*.  The service itself needs the redirect address that Audiobookshelf's own app needs too, `https://YOUR-SERVER/auth/openid/mobile-redirect`.
