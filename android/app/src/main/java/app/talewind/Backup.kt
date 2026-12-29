@@ -27,18 +27,11 @@ import org.json.JSONObject
 import uniffi.talewind_core.BackupException
 import uniffi.talewind_core.BackupInfo
 import uniffi.talewind_core.Book
-import uniffi.talewind_core.ServerHeader
-import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.readBackup
 import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 import kotlin.system.exitProcess
-
-/** What a backup says about a server: enough to fill in the sign-in form, and nothing that opens the server. */
-class ServerHint(val addresses: List<String>, val username: String, val userId: String, val serverId: String?, val headerNames: List<String>) {
-    val headers get() = headerNames.map { ServerHeader(it, "") }
-}
 
 /** Saves the library, the settings and the servers' addresses to a file the person keeps where they like, and puts them back. */
 class Backups(private val app: TalewindApp) {
@@ -100,30 +93,16 @@ class Backups(private val app: TalewindApp) {
             app.library.awaitFiles(missing)
             if (settings != null) write("settings", settings)
             val hints = all.optJSONObject("servers") ?: JSONObject()
-            for (kind in ServerKind.entries) {
-                val now = app.servers.session(kind) ?: continue
-                val then = hints.optJSONObject(kind.name)?.let(::hintOf) ?: continue
-                if (now.userId != then.userId || now.serverId != then.serverId) app.library.clearPendingSync(kind)
-                hints.remove(kind.name)
-            }
+            app.servers.restored(hints.keys().asSequence().associateWith { ServerHint(hints.getJSONObject(it)) })
             val said = "Your backup is restored." + when {
                 missing.isEmpty() -> ""
                 missing.size == 1 -> " One book needs its file: add it or its folder again, and it goes on from your place."
                 else -> " ${missing.size} books need their files: add them or their folder again, and they go on from your place."
             }
-            prefs.edit().putString("servers", hints.toString()).putString("message", said).commit()
+            prefs.edit().putString("message", said).commit()
             folder.deleteRecursively()
             startAgain()
         }
-    }
-
-    /** Null once the person has signed in to that server again. */
-    fun hint(kind: ServerKind): ServerHint? = runCatching { hintOf(JSONObject(prefs.getString("servers", null) ?: return null).getJSONObject(kind.name)) }.getOrNull()
-
-    fun forgetHint(kind: ServerKind) {
-        val all = JSONObject(prefs.getString("servers", null) ?: return)
-        all.remove(kind.name)
-        prefs.edit().putString("servers", all.toString()).apply()
     }
 
     private fun work(what: String, block: suspend () -> Unit) {
@@ -181,20 +160,8 @@ class Backups(private val app: TalewindApp) {
                 is String -> all.put(key, JSONArray().put("s").put(value))
             }
         }
-        val servers = JSONObject()
-        for (kind in ServerKind.entries) {
-            val s = app.servers.session(kind)
-            val hint = if (s == null) hint(kind) else ServerHint(s.addresses.ifEmpty { listOf(s.serverUrl) }, s.username, s.userId, s.serverId, s.headers.map { it.name })
-            if (hint != null) servers.put(
-                kind.name,
-                JSONObject()
-                    // An address can have a password in it too.
-                    .put("addresses", JSONArray(hint.addresses.map { it.replace(Regex("//[^/]*@"), "//") }))
-                    .put("username", hint.username).put("userId", hint.userId).put("serverId", hint.serverId)
-                    .put("headers", JSONArray(hint.headerNames)),
-            )
-        }
-        return JSONObject().put("settings", all).put("servers", servers)
+        val servers = app.servers.hints() + app.servers.all().mapValues { ServerHint(it.value) }
+        return JSONObject().put("settings", all).put("servers", JSONObject(servers.mapValues { it.value.toJson() }))
     }
 
     private fun parse(text: String) = try { JSONObject(text) } catch (e: org.json.JSONException) { throw BackupException.Damaged() }
@@ -211,11 +178,6 @@ class Backups(private val app: TalewindApp) {
             }
         }
         edit.commit()
-    }
-
-    private fun hintOf(j: JSONObject): ServerHint {
-        fun list(name: String) = j.optJSONArray(name)?.let { a -> List(a.length(), a::getString) }.orEmpty()
-        return ServerHint(list("addresses"), j.optString("username"), j.optString("userId"), if (j.has("serverId")) j.getString("serverId") else null, list("headers"))
     }
 }
 

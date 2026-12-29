@@ -118,7 +118,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     }
 
     private suspend fun download(book: Book) {
-        val client = app.servers.clientFor(book) ?: throw GiveUp("Sign in to ${book.server?.label} to download this book.")
+        val client = app.servers.clientFor(book) ?: throw GiveUp("Sign in to ${app.servers.nameFor(book)} to download this book.")
         val item = book.remoteItem ?: throw GiveUp("This book isn't on a server.")
         downloads.set(book.id, DownloadState.Running(0f))
         // Kept with the book, so it has its chapters offline even if it was never played.

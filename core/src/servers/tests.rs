@@ -157,12 +157,12 @@ fn sign_in(fake: Fake) -> (ServerClient, Arc<Mutex<Fake>>, Arc<Saved>) {
     let (url, fake) = serve(fake);
     let session = abs(url, "reader", "right").ok().unwrap();
     let saved = Arc::new(Saved::default());
-    (ServerClient::new(session, saved.clone()), fake, saved)
+    (ServerClient::new(session.kind.scheme().into(), session, saved.clone()), fake, saved)
 }
 
 fn library_with_book() -> (Arc<BookLibrary>, i64) {
     let lib = Arc::new(BookLibrary::open(":memory:".into()).unwrap());
-    let id = lib.add_remote_book(ServerKind::Audiobookshelf, "b1".into(), "Dune".into(), None, 100.0).unwrap().id;
+    let id = lib.add_remote_book("abs".into(), "b1".into(), "Dune".into(), None, 100.0).unwrap().id;
     (lib, id)
 }
 
@@ -347,7 +347,7 @@ fn passes_cloudflare_access_with_its_headers() {
     let headers = vec![header(" CF-Access-Client-Id ", "id.access"), header("", ""), header("CF-Access-Client-Secret", "s")];
     let session = server_sign_in(ServerKind::Audiobookshelf, vec![url.clone()], "reader".into(), "right".into(), headers, "d".into()).ok().unwrap();
     let saved = Arc::new(Saved::default());
-    let c = ServerClient::new(session, saved.clone());
+    let c = ServerClient::new(session.kind.scheme().into(), session, saved.clone());
     c.libraries().unwrap();
     let sent = c.request_headers(format!("{url}/x")).unwrap();
     assert_eq!((sent["CF-Access-Client-Id"].as_str(), sent.len()), ("id.access", 3));
@@ -377,7 +377,7 @@ fn uses_the_preferred_address_that_answers() {
     // Away: the home address is dead, for renewing the token too.
     let dead = "http://127.0.0.1:1".to_owned();
     let saved = Arc::new(Saved::default());
-    let c = ServerClient::new(session, saved.clone());
+    let c = ServerClient::new(session.kind.scheme().into(), session, saved.clone());
     {
         let mut s = c.session.lock().unwrap();
         (s.server_url, s.addresses) = (dead.clone(), vec![dead.clone(), away.clone()]);
@@ -514,7 +514,7 @@ fn follows_only_the_same_host() {
 #[test]
 fn plex_only_wins_when_clearly_later() {
     let lib = BookLibrary::open(":memory:".into()).unwrap();
-    let id = lib.add_remote_book(ServerKind::Plex, "m:1".into(), "P".into(), None, 100.0).unwrap().id;
+    let id = lib.add_remote_book("plex".into(), "m:1".into(), "P".into(), None, 100.0).unwrap().id;
     lib.save_position(id, 10.0, 100.0, 1000).unwrap();
     let at = |secs: i64| Some(RemoteProgress { position_secs: 5.0, finished: false, updated_ms: secs * 1000 });
     let pending = lib.book(id).unwrap().unwrap();
@@ -608,4 +608,31 @@ fn says_why_single_sign_on_cant_start() {
     let (unknown, _) = sso_server(r#""local","openid""#, false);
     let e = browser_sign_in(vec![unknown], vec![], dev()).err().unwrap();
     assert!(e.to_string().contains("talewind://audiobookshelf"));
+}
+
+#[test]
+fn the_first_account_of_a_kind_keeps_the_plain_id() {
+    let id = |taken: &[&str]| new_server_account(ServerKind::Audiobookshelf, taken.iter().map(|t| t.to_string()).collect(), "1f".into());
+    assert_eq!((id(&["plex"]), id(&["abs"])), ("abs".into(), "abs-1f".into()));
+    assert_eq!(ServerKind::of_account("abs-1f"), Some(ServerKind::Audiobookshelf));
+    assert_eq!(ServerKind::of_account("https"), None);
+}
+
+#[test]
+fn typed_headers_are_the_same_as_pasted_ones() {
+    let pair = |h: ServerHeader| (h.name, h.value);
+    let pasted: Vec<_> = read_headers("My token\n CF-Access-Client-Id: 1f.access \r\nhttps://example.com\nCF-Access-Client-Secret : a:b=\n".into()).into_iter().map(pair).collect();
+    let id = ("CF-Access-Client-Id".to_owned(), "1f.access".to_owned());
+    assert_eq!(pasted, [id.clone(), ("CF-Access-Client-Secret".into(), "a:b=".into())]);
+    let typed = |n: &str, v: &str| pair(read_header(n.into(), v.into()));
+    for (n, v) in [
+        ("CF-Access-Client-Id", "1f.access"),
+        (" CF-Access-Client-Id: ", " 1f.access\u{200b}"),
+        ("CF-Access-Client-Id", "CF-Access-Client-Id: 1f.access"),
+        ("CF-Access-Client-Id: 1f.access", ""),
+        ("CF-Access-Client-Id: 1f.access", "CF-Access-Client-Id: 1f.access"),
+    ] {
+        assert_eq!(typed(n, v), id, "{n:?} {v:?}");
+    }
+    assert_eq!(typed("CF-Access-Client-Secret", "a:b="), pasted[1]);
 }

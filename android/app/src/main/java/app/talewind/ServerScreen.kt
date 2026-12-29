@@ -19,8 +19,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -57,23 +59,24 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
     val ui by servers.ui.collectAsState()
     val accounts = LocalContext.current.talewind.servers
     val clients by accounts.clients.collectAsState()
+    val connections by accounts.connections.collectAsState()
     val playing by player.ui.collectAsState()
     val app = LocalContext.current.talewind
     val changes by app.libraryChanges.collectAsState()
     // The library's number for each of this server's books that's already in it.
-    val library = remember(changes, ui.kind) { app.library.books().filter { it.server == ui.kind }.associate { it.remoteItem to it.id } }
+    val library = remember(changes, ui.account) { app.library.books().filter { it.account != null && it.account == ui.account }.associate { it.remoteItem to it.id } }
     var confirmSignOut by remember { mutableStateOf(false) }
     val group = ui.group
-    val back = if (group != null) servers::closeGroup else onBack
+    val back = if (group != null) servers::closeGroup else if (!ui.listed && connections.isNotEmpty()) servers::showAll else onBack
     BackHandler(onBack = back)
     LaunchedEffect(Unit) { servers.open() }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(group?.name ?: "Servers", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(group?.name ?: connections.firstOrNull { !ui.listed && it.account == ui.account }?.name ?: if (ui.listed) "Connections" else "Add a server", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = back) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, if (group == null) "Back to library" else if (ui.by == ServerGrouping.SERIES) "Back to series" else "Back to authors")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, if (group == null && (ui.listed || connections.isEmpty())) "Back to library" else if (group == null) "Back to connections" else if (ui.by == ServerGrouping.SERIES) "Back to series" else "Back to authors")
                     }
                 },
                 actions = {
@@ -90,23 +93,20 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
     ) { pad ->
         Column(Modifier.padding(pad).consumeWindowInsets(pad).fillMaxSize()) {
             if (ui.busy && ui.code == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (group == null) Row(
+            if (ui.listed) return@Column Connections(connections, servers)
+            // A server that's there already stays the kind it is.
+            if (ui.account == null) Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ServerKind.entries.forEach { kind ->
-                    FilterChip(
-                        selected = kind == ui.kind,
-                        onClick = { servers.show(kind) },
-                        label = { Text(kind.label) },
-                        leadingIcon = if (kind in clients) ({ Icon(Icons.Default.CloudDone, "Signed in", Modifier.size(18.dp)) }) else null,
-                    )
+                    FilterChip(selected = kind == ui.kind, onClick = { if (kind != ui.kind) servers.add(kind) }, label = { Text(kind.label) })
                 }
             }
             if (ui.signedIn) {
-                Browser(ui, servers, coverUrl = { clients[ui.kind]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.kind, it) }, onDownload = { player.downloadFromServer(ui.kind, it) })
+                Browser(ui, servers, coverUrl = { clients[ui.account]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.account.orEmpty(), it) }, onDownload = { player.downloadFromServer(ui.account.orEmpty(), it) })
             } else {
-                key(ui.kind) { SignInForm(ui, servers, onSignedIn = { player.syncWithServers() }) }
+                key(ui.kind, ui.account) { SignInForm(ui, servers, onForget = ui.account?.takeIf { library.isEmpty() && it !in clients }?.let { { servers.forget(it) } }, onSignedIn = { player.syncWithServers() }) }
             }
         }
     }
@@ -115,15 +115,38 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
         AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out of ${ui.server}?") },
-            text = { Text("Books from this server stay in your library, but they won't play until you sign in again.") },
+            text = { Text("Books from this server stay in your library, but they won't play until you sign in again. Your other servers stay signed in.") },
             confirmButton = { TextButton(onClick = { confirmSignOut = false; servers.signOut() }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
     }
 }
 
+/** All the servers. Tapping one opens it. */
 @Composable
-private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () -> Unit) {
+private fun Connections(connections: List<Connection>, servers: ServerViewModel) {
+    LazyColumn(Modifier.fillMaxSize()) {
+        items(connections, key = { it.account }) { c ->
+            ListItem(
+                headlineContent = { Text(c.name) },
+                supportingContent = { Text(listOf(c.username, c.address, if (c.signedIn) "" else "signed out").filter { it.isNotBlank() }.joinToString(" · ")) },
+                leadingContent = { Icon(if (c.signedIn) Icons.Default.CloudDone else Icons.Default.CloudOff, contentDescription = null) },
+                modifier = Modifier.clickable { servers.show(c.account) },
+            )
+        }
+        item(key = "add") {
+            ListItem(
+                headlineContent = { Text("Add a server") },
+                supportingContent = { Text("Audiobookshelf, Jellyfin or Plex. You can have several of each.") },
+                leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
+                modifier = Modifier.clickable { servers.add(ServerKind.AUDIOBOOKSHELF) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onForget: (() -> Unit)?, onSignedIn: () -> Unit) {
     var server by rememberSaveable { mutableStateOf(ui.addresses.firstOrNull() ?: ui.server) }
     var second by rememberSaveable { mutableStateOf(ui.addresses.drop(1).firstOrNull().orEmpty()) }
     var username by rememberSaveable { mutableStateOf(ui.username) }
@@ -131,10 +154,7 @@ private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () ->
     val headers = rememberHeaderFields(ui.headers)
     var showHeaders by rememberSaveable { mutableStateOf(ui.headers.isNotEmpty()) }
     LaunchedEffect(ui.blockedByCloudflare) {
-        if (ui.blockedByCloudflare) {
-            showHeaders = true
-            headers.addCloudflare()
-        }
+        if (ui.blockedByCloudflare) showHeaders = true
     }
     val plex = ui.kind == ServerKind.PLEX
     val ready = !ui.busy && server.isNotBlank() && username.isNotBlank()
@@ -189,7 +209,8 @@ private fun SignInForm(ui: ServerUi, servers: ServerViewModel, onSignedIn: () ->
             Icon(if (showHeaders) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
             Text("Cloudflare and custom headers", Modifier.padding(start = 6.dp))
         }
-        if (showHeaders) HeaderForm(headers)
+        if (showHeaders) HeaderForm(headers, "They're kept with this server once you've signed in.")
+        if (onForget != null) TextButton(onClick = onForget) { Text("Forget this server") }
     }
 }
 
@@ -239,7 +260,7 @@ private fun ConnectionDialog(ui: ServerUi, servers: ServerViewModel) {
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                 }
-                HeaderForm(headers)
+                HeaderForm(headers, "They're kept with this server.", onChange = { servers.saveHeaders(headers.saved()) })
             }
         },
         confirmButton = {
@@ -293,8 +314,8 @@ private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -
         }
     }
     // Coming back from an author, the list is where it was.
-    val groupsAt = rememberSaveable(ui.kind, ui.libraryId, ui.by, saver = LazyListState.Saver) { LazyListState() }
-    val booksAt = rememberSaveable(ui.kind, ui.libraryId, ui.by, ui.group?.id, saver = LazyListState.Saver) { LazyListState() }
+    val groupsAt = rememberSaveable(ui.account, ui.libraryId, ui.by, saver = LazyListState.Saver) { LazyListState() }
+    val booksAt = rememberSaveable(ui.account, ui.libraryId, ui.by, ui.group?.id, saver = LazyListState.Saver) { LazyListState() }
     val results = ui.results
     val listsGroups = results == null && ui.listsGroups
     LazyColumn(Modifier.fillMaxSize(), state = if (listsGroups) groupsAt else booksAt) {

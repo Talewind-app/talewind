@@ -110,7 +110,7 @@ fun LibraryScreen(
                         if (hasMusic) IconButton(onClick = onOpenMusic) { Icon(Icons.Default.MusicNote, "Music") }
                         SortMenu(ui.sort, prefs.grid, library)
                         SyncButton(player)
-                        IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Servers") }
+                        IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Connections") }
                         IconButton(onClick = onOpenSettings) { Icon(Icons.Default.Settings, "Settings") }
                     },
                 )

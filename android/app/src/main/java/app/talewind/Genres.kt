@@ -13,7 +13,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import uniffi.talewind_core.ServerException
-import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.bookGenres
 
 /** Finds out what type each book is, from its file or its server. */
@@ -24,11 +23,11 @@ object Genres {
     fun look(app: TalewindApp) = app.backgroundScope.launch {
         // Books may have been added since the look before this one started.
         looking.withLock {
-            val unreachable = HashSet<ServerKind>()
+            val unreachable = HashSet<String>()
             // A cloud book is read once it's downloaded.
             val books = app.library.booksWithoutLook().filter { !it.cloud }
             for (b in books) {
-                val server = b.server
+                val server = b.account
                 val tags = if (server == null) {
                     // A file on a card that's out, say, gets another chance.
                     ofFile(app, Uri.parse(app.library.files(b.id).firstOrNull()?.uri ?: continue)) ?: continue
