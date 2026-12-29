@@ -73,7 +73,7 @@ pub(super) fn start_browser(mut door: Door, addresses: &[String], headers: &[Ser
         door.base,
         encode(REDIRECT)
     );
-    let reply = exchange(&door.agent, door.kind, Method::GET, &url, &door.headers, &[], None, TIMEOUT)?;
+    let reply = exchange(&door.agent, door.kind.name(), Method::GET, &url, &door.headers, &[], None, TIMEOUT)?;
     if reply.status == StatusCode::BAD_REQUEST && reply.body.contains("redirect_uri") {
         return Err(ServerError::AppNotAllowed { address: REDIRECT });
     }
@@ -108,7 +108,7 @@ pub(super) fn finish_browser(pending: &str, url: &str) -> Result<ServerSession> 
     };
     let door = Door::new(ServerKind::Audiobookshelf, &own("base")?, headers("door_headers"), own("device")?)?;
     let url = format!("{}/auth/openid/callback?state={}&code={}&code_verifier={}", door.base, encode(&state), encode(code), own("verifier")?);
-    let reply = exchange(&door.agent, door.kind, Method::GET, &url, &door.headers, &[("Cookie", own("cookies")?)], None, TIMEOUT)?;
+    let reply = exchange(&door.agent, door.kind.name(), Method::GET, &url, &door.headers, &[("Cookie", own("cookies")?)], None, TIMEOUT)?;
     // A sign-in that didn't work is sent on to the server's own sign-in page.
     if !reply.status.is_success() {
         return Err(failed());
@@ -132,7 +132,7 @@ pub(super) fn refresh(c: &ServerClient, s: &ServerSession) -> Result<(String, Op
     let expired = || ServerError::SessionExpired { kind: c.kind.name() };
     let old = s.refresh_token.clone().ok_or_else(expired)?;
     let url = format!("{}/auth/refresh", s.server_url);
-    let reply = exchange(&c.agent(), c.kind, Method::POST, &url, s.extra(&s.server_url), &[("x-refresh-token", old)], None, TIMEOUT)?;
+    let reply = exchange(&c.agent(), c.kind.name(), Method::POST, &url, s.extra(&s.server_url), &[("x-refresh-token", old)], None, TIMEOUT)?;
     match reply.status.as_u16() {
         200..=299 => {}
         401 => return Err(expired()),
@@ -146,7 +146,7 @@ pub(super) fn sign_out(c: &ServerClient) -> Result<()> {
     let s = c.session.lock().unwrap().clone();
     let mut own = own_headers(&s);
     own.extend(s.refresh_token.clone().map(|r| ("x-refresh-token", r)));
-    exchange(&c.agent(), c.kind, Method::POST, &format!("{}/logout", s.server_url), s.extra(&s.server_url), &own, None, TIMEOUT).map(|_| ())
+    exchange(&c.agent(), c.kind.name(), Method::POST, &format!("{}/logout", s.server_url), s.extra(&s.server_url), &own, None, TIMEOUT).map(|_| ())
 }
 
 pub(super) fn libraries(c: &ServerClient) -> Result<Vec<ServerLibrary>> {

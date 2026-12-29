@@ -72,6 +72,7 @@ fun LibraryScreen(
     player: PlayerViewModel,
     snackbar: SnackbarHostState,
     onOpenPodcasts: () -> Unit,
+    onOpenMusic: () -> Unit,
     onOpenServer: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -79,6 +80,7 @@ fun LibraryScreen(
     val playing by player.ui.collectAsState()
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     var ask by remember { mutableStateOf<Ask?>(null) }
+    val hasMusic = LocalContext.current.talewind.music.client.collectAsState().value != null
     var askCloud by remember { mutableStateOf(false) }
     val app = LocalContext.current.talewind
     val changes by app.libraryChanges.collectAsState()
@@ -104,6 +106,7 @@ fun LibraryScreen(
                         IconButton(onClick = { library.search("") }) { Icon(Icons.Default.Search, "Search") }
                         // Only for those who use them: this is a book player first.
                         if (hasPodcasts) IconButton(onClick = onOpenPodcasts) { Icon(Icons.Default.Podcasts, "Podcasts") }
+                        if (hasMusic) IconButton(onClick = onOpenMusic) { Icon(Icons.Default.MusicNote, "Music") }
                         SortMenu(ui.sort, prefs.grid, library)
                         SyncButton(player)
                         IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Servers") }
@@ -123,6 +126,7 @@ fun LibraryScreen(
                         MenuItem("Add a cloud folder", Icons.Default.CloudDownload) { open = false; askCloud = true }
                         MenuItem("New library folder", Icons.Default.CreateNewFolder) { open = false; ask = Ask.NewFolder }
                         if (!hasPodcasts) MenuItem("Podcasts", Icons.Default.Podcasts) { open = false; onOpenPodcasts() }
+                        if (!hasMusic) MenuItem("Music", Icons.Default.MusicNote) { open = false; onOpenMusic() }
                     }
                 }
             }

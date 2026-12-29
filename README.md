@@ -17,6 +17,11 @@ Dropbox's own app doesn't share folders, so Talewind signs in to Dropbox itself 
 
 OneDrive works the same way: Talewind signs in itself, only asks to read (`Files.Read`), and shows it as a drive in the picker.  This needs an app registration in the [Microsoft Entra admin center](https://entra.microsoft.com), which asks for a free Azure account first.  Choose accounts in any organization and personal Microsoft accounts, and add `talewind://onedrive` as a custom redirect address under *Mobile and desktop applications*.  The application (client) ID goes in `onedriveClientId` in `android/gradle.properties` and isn't secret.  Without it, OneDrive isn't offered.  Folders that others share with you and the Personal Vault don't show up.  Signing out makes Talewind forget the account; to take back the permission as well, remove Talewind in your Microsoft account's privacy settings.
 
+## Music
+Library menu + > *Music* signs in to a music server that works with Subsonic apps, such as [Navidrome](https://www.navidrome.org).  It shows the artists, albums and songs, searches them, and plays an album from start to end.  Music has a player of its own (`Music.kt`), apart from the books: it keeps no places, never rewinds and has no speed.  Starting music pauses a book, and the other way around.
+
+The addresses of songs and covers hold the sign-in, so they never go to the notification, the log or the cache.  `core/src/servers/subsonic.rs` talks to the server.
+
 ## Backups
 Settings > *Backup* writes the library, places, bookmarks, podcasts and settings to one file, in any app that shows up in Android's file picker.  `core/src/backup.rs` makes and reads it.  It has no audio and no sign-ins: of a server it only keeps the addresses, the username and the names of extra headers.  On another phone the same audio files have other addresses, so restored books wait for their files, and are recognized by name and length when they're added again.
 
@@ -32,7 +37,7 @@ Talewind shows up in Android Auto by itself once it's installed from Google Play
 ## Roadmap
 1. Local player: import (files, linked folders that pick up new books, cloud folders, files from other apps, multi-file books, video, PDFs that come with a book, its ebook that can follow the audio, chapters from .cue files), folders, your own order, chapters, bookmarks, listening history, sleep timer, speed, autoplay. In.
 2. Servers: Audiobookshelf, Jellyfin and Plex (browse by title, author and series, stream, two-way progress, Cloudflare Access, a home and an outside address for one server, background downloads) are in.
-3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too.  Books can be linked to Hardcover.  Podcasts have a section of their own. A Wear OS app controls the player on the phone.  Next: playing books on the watch itself.
+3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too.  Books can be linked to Hardcover.  Podcasts have a section of their own, and so does music from a Subsonic server. A Wear OS app controls the player on the phone.  Next: playing books on the watch itself.
 4. Optional cloud sync (own backend).
 5. iPhone app on the same core.
 

@@ -67,7 +67,7 @@ impl QuickConnect {
     pub(super) fn poll(&self) -> Result<Option<ServerSession>> {
         let d = &self.door;
         let url = format!("{}/QuickConnect/Connect?secret={}", d.base, encode(&self.secret));
-        let reply = exchange(&d.agent, d.kind, Method::GET, &url, &d.headers, &[], None, TIMEOUT)?;
+        let reply = exchange(&d.agent, d.kind.name(), Method::GET, &url, &d.headers, &[], None, TIMEOUT)?;
         if reply.status.as_u16() == 404 {
             return Err(ServerError::CodeExpired);
         }

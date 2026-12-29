@@ -72,6 +72,7 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
     var playing: (() -> Playing)? = null
 
     val podcasts by lazy { PodcastFeeds(this) }
+    val music by lazy { Music(this) }
     val backups by lazy { Backups(this) }
     val widgets by lazy { Widgets(this) }
     val watch by lazy { WatchLink(this) }
@@ -155,7 +156,8 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
             // Runs again for each redirect, so the headers never follow one to another site.
             .addNetworkInterceptor { chain ->
                 val request = chain.request().newBuilder()
-                servers.headersFor(chain.request().url.toString()).forEach { (name, value) -> request.header(name, value) }
+                val url = chain.request().url.toString()
+                (music.headersFor(url) + servers.headersFor(url)).forEach { (name, value) -> request.header(name, value) }
                 chain.proceed(request.build())
             }
             .eventListener(object : EventListener() {
