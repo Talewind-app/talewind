@@ -13,6 +13,7 @@ pub mod stats;
 pub mod cue;
 pub mod ebook;
 pub mod library;
+pub mod music;
 pub mod sends;
 pub mod skips;
 pub mod pdfs;

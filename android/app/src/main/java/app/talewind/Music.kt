@@ -14,6 +14,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -41,7 +42,7 @@ import java.util.concurrent.Executors
 data class MusicNow(val song: MusicSong, val playing: Boolean, val waiting: Boolean, val hasNext: Boolean)
 
 /**
- * Music from a Subsonic server: the account and the player.
+ * Music on the phone and from a Subsonic server: the account, the lists and the player.
  *
  * It has nothing to do with the books' player. Songs have no saved places, no smart rewind and no speed,
  * so nothing here can touch a book. When one starts, Android's audio focus pauses the other.
@@ -54,6 +55,20 @@ class Music(private val app: TalewindApp) {
     /** Null while signed out. */
     val client: StateFlow<MusicClient?> = _client
     val account: StateFlow<MusicSession?> = _account
+
+    private val _server = MutableStateFlow(_client.value?.let(::ServerMusic))
+    private val _phone = MutableStateFlow(if (PhoneSongs.allowed(app)) PhoneSongs(app) else null)
+
+    /** Null while signed out. */
+    val server: StateFlow<MusicSource?> = _server
+
+    /** Null until the person lets Talewind read the phone's music. */
+    val phone: StateFlow<MusicSource?> = _phone
+
+    /** Whether the person last looked at the phone's music, not the server's. */
+    var onPhone: Boolean
+        get() = prefs.getBoolean(ON_PHONE, _client.value == null)
+        set(value) = prefs.edit().putBoolean(ON_PHONE, value).apply()
 
     /** Lists the screens have already fetched, so that going back is instant. */
     private val seen = ConcurrentHashMap<String, Any>()
@@ -77,26 +92,37 @@ class Music(private val app: TalewindApp) {
         }
         seen.clear()
         _account.value = session
-        _client.value = MusicClient(session)
+        _client.value = MusicClient(session).also { _server.value = ServerMusic(it) }
     }
 
     fun signOut() {
         prefs.edit().remove(SESSION).apply()
-        stop()
+        if (queue.any { !PhoneSongs.has(it.id) }) stop()
         seen.clear()
+        _server.value = null
         _client.value = null
         _account.value = null
     }
 
-    /** Something from the server, kept under a name until the next sign-in or [forget]. */
-    suspend fun <T : Any> fetch(name: String, ask: (MusicClient) -> T): T {
-        val from = _client.value ?: throw IOException("Signed out")
+    /** Something from the server or the phone, kept under a name until the next sign-in or [forget]. */
+    suspend fun <T : Any> fetch(from: MusicSource, name: String, ask: (MusicSource) -> T): T {
+        val key = "${from is PhoneSongs} $name"
         @Suppress("UNCHECKED_CAST")
-        (seen[name] as T?)?.let { return it }
-        return withContext(Dispatchers.IO) { ask(from) }.also { if (_client.value === from) seen[name] = it }
+        (seen[key] as T?)?.let { return it }
+        return withContext(Dispatchers.IO) { ask(from) }.also { if (from === _server.value || from === _phone.value) seen[key] = it }
     }
 
-    fun forget() = seen.clear()
+    /** Asks the server again, and looks for the phone's music again. */
+    fun forget() {
+        seen.clear()
+        findPhoneSongs()
+    }
+
+    /** Files come and go, and reading the list is quick, so this runs each time the music is opened. */
+    fun findPhoneSongs() {
+        seen.keys.removeAll { it.startsWith("true ") }
+        _phone.value = if (PhoneSongs.allowed(app)) PhoneSongs(app) else null
+    }
 
     /** Plays these songs one after the other, without gaps where the files allow it. */
     fun play(songs: List<MusicSong>, first: Int) {
@@ -189,10 +215,12 @@ class Music(private val app: TalewindApp) {
 
     /** Finds the real address for each connection. */
     @OptIn(UnstableApi::class)
-    fun sources(): DataSource.Factory = ResolvingDataSource.Factory(DefaultHttpDataSource.Factory().setUserAgent("Talewind")) { spec ->
-        val from = _client.value ?: throw IOException("Signed out")
+    fun sources(): DataSource.Factory = ResolvingDataSource.Factory(DefaultDataSource.Factory(app, DefaultHttpDataSource.Factory().setUserAgent("Talewind"))) { spec ->
         val id = spec.uri.lastPathSegment.takeIf { spec.uri.scheme == SCHEME } ?: throw IOException("Not music")
-        val url = if (spec.uri.authority == COVER) from.coverUrl(id) else from.streamUrl(id)
+        val isCover = spec.uri.authority == COVER
+        if (PhoneSongs.has(id)) return@Factory spec.withUri(if (isCover) PhoneSongs.cover(id) else PhoneSongs.song(id))
+        val from = _client.value ?: throw IOException("Signed out")
+        val url = if (isCover) from.coverUrl(id) else from.streamUrl(id)
         spec.withUri(Uri.parse(url)).withAdditionalHeaders(from.requestHeaders(url))
     }
 
@@ -210,6 +238,7 @@ class Music(private val app: TalewindApp) {
 
     private companion object {
         const val SESSION = "session"
+        const val ON_PHONE = "on_phone"
         const val SCHEME = "talewind-music"
         const val SONG = "song"
         const val COVER = "cover"
