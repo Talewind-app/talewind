@@ -405,6 +405,35 @@ fn uses_the_preferred_address_that_answers() {
 }
 
 #[test]
+fn signs_in_through_a_slow_second_address() {
+    let (inner, _) = serve(Fake::default());
+    // Passes each connection on, but the first one only after a while.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let target = inner.trim_start_matches("http://").to_owned();
+    std::thread::spawn(move || {
+        let mut first = true;
+        for stream in listener.incoming() {
+            if std::mem::take(&mut first) {
+                std::thread::sleep(Duration::from_secs(7));
+            }
+            let (from, to) = (stream.unwrap(), std::net::TcpStream::connect(&target).unwrap());
+            let (mut a, mut b, mut c, mut d) = (from.try_clone().unwrap(), to.try_clone().unwrap(), to, from);
+            std::thread::spawn(move || std::io::copy(&mut a, &mut b));
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut c, &mut d);
+                let _ = d.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    let home = silent();
+    let asked = Instant::now();
+    let s = server_sign_in(ServerKind::Audiobookshelf, vec![home.clone(), slow.clone()], "reader".into(), "right".into(), vec![], "d".into()).ok().unwrap();
+    assert_eq!((s.server_url, s.addresses), (slow.clone(), vec![home, slow]));
+    assert!(asked.elapsed() < Duration::from_secs(12));
+}
+
+#[test]
 fn never_moves_to_somebody_elses_server() {
     let (c, _, _) = sign_in(Fake::default());
     let own = c.server_url();
