@@ -187,6 +187,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="talewind" android:host="dropbox" />
+                <data android:scheme="talewind" android:host="onedrive" />
                 <data android:scheme="talewind" android:host="audiobookshelf" />
             </intent-filter>
         </activity>
