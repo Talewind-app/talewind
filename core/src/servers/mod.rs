@@ -7,7 +7,7 @@
 mod audiobookshelf;
 mod jellyfin;
 mod plex;
-mod subsonic;
+pub(crate) mod subsonic;
 
 use crate::library::{Book, BookLibrary, LibraryError};
 use crate::pdfs::NamedFile;

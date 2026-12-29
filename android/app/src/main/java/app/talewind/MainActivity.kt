@@ -132,6 +132,6 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
         screen == Screen.Podcasts -> PodcastsScreen(vm, snackbar, onBack = toLibrary)
         screen == Screen.Music -> MusicScreen(snackbar, onBack = toLibrary)
-        else -> LibraryScreen(library, vm, snackbar, onOpenPodcasts = { screen = Screen.Podcasts }, onOpenMusic = { screen = Screen.Music }, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
+        else -> LibraryScreen(library, vm, snackbar, onOpenPodcasts = { screen = Screen.Podcasts }, onOpenMusic = { app.music.findPhoneSongs(); screen = Screen.Music }, onOpenServer = { screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
     }
 }

@@ -1,6 +1,11 @@
 package app.talewind
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,6 +26,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.*
@@ -45,6 +51,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import kotlinx.coroutines.CancellationException
@@ -66,7 +73,8 @@ private val OpenedSaver = listSaver<SnapshotStateList<Opened>, String>(
 @Composable
 fun MusicScreen(snackbar: SnackbarHostState, onBack: () -> Unit) {
     val music = LocalContext.current.talewind.music
-    val client by music.client.collectAsState()
+    var onPhone by rememberSaveable { mutableStateOf(music.onPhone) }
+    val source by (if (onPhone) music.phone else music.server).collectAsState()
     val opened = rememberSaveable(saver = OpenedSaver) { mutableStateListOf() }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf<String?>(null) }
@@ -87,15 +95,15 @@ fun MusicScreen(snackbar: SnackbarHostState, onBack: () -> Unit) {
             TopAppBar(
                 title = {
                     val typed = query
-                    if (here == null && typed != null && client != null) SearchField(typed) { query = it }
+                    if (here == null && typed != null && source != null) SearchField(typed) { query = it }
                     else Text(here?.name ?: "Music", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
-                    if (client != null && here == null && query == null) {
+                    if (source != null && here == null && query == null) {
                         IconButton(onClick = { query = "" }) { Icon(Icons.Default.Search, "Search music") }
                         IconButton(onClick = { music.forget(); round++ }) { Icon(Icons.Default.Refresh, "Refresh") }
-                        IconButton(onClick = { leaving = true }) { Icon(Icons.AutoMirrored.Filled.Logout, "Sign out") }
+                        if (!onPhone) IconButton(onClick = { leaving = true }) { Icon(Icons.AutoMirrored.Filled.Logout, "Sign out") }
                     }
                 },
             )
@@ -106,29 +114,38 @@ fun MusicScreen(snackbar: SnackbarHostState, onBack: () -> Unit) {
         Column(Modifier.padding(padding).fillMaxSize()) {
             val open: (Opened) -> Unit = { opened.add(it) }
             val typed = query
+            val from = source
+            if (from == null || (here == null && typed == null)) Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val choose = { phone: Boolean -> onPhone = phone; music.onPhone = phone; opened.clear(); query = null }
+                FilterChip(onPhone, onClick = { choose(true) }, label = { Text("On this phone") })
+                FilterChip(!onPhone, onClick = { choose(false) }, label = { Text("Music server") })
+            }
             when {
-                client == null -> MusicSignIn(music)
-                here != null && here.isAlbum -> AlbumSongs(here, music)
-                here != null -> Asking("artist ${here.id}", { it.artistAlbums(here.id) }) { albums ->
+                from == null -> if (onPhone) PhonePermission(music) else MusicSignIn(music)
+                here != null && here.isAlbum -> AlbumSongs(here, from, music)
+                here != null -> Asking(from, "artist ${here.id}", { it.artistAlbums(here.id) }) { albums ->
                     AlbumList(albums, showArtist = false, onOpen = open)
                 }
-                typed != null -> Found(typed.trim(), music, open)
+                typed != null -> Found(typed.trim(), from, music, open)
                 else -> {
-                    TabRow(tab) {
-                        listOf("Artists", "Albums", "New").forEachIndexed { i, name -> Tab(tab == i, onClick = { tab = i }, text = { Text(name) }) }
+                    val tabs = listOfNotNull("Artists", "Albums", "New", "Songs".takeIf { onPhone })
+                    val shown = tab.coerceAtMost(tabs.lastIndex)
+                    TabRow(shown) {
+                        tabs.forEachIndexed { i, name -> Tab(shown == i, onClick = { tab = i }, text = { Text(name) }) }
                     }
-                    key(tab, round) {
-                        when (tab) {
-                            0 -> Asking("artists", { it.artists() }) { artists ->
-                                if (artists.isEmpty()) Nothing("No music on this server yet.")
+                    key(shown, round, from) {
+                        when (shown) {
+                            0 -> Asking(from, "artists", { it.artists() }) { artists ->
+                                if (artists.isEmpty()) Nothing(none(onPhone))
                                 LazyColumn(Modifier.fillMaxSize()) {
                                     items(artists) { a ->
                                         Entry(a.name, a.albums?.let { if (it == 1u) "1 album" else "$it albums" }, a.cover) { open(Opened(false, a.id, a.name)) }
                                     }
                                 }
                             }
-                            1 -> AllAlbums(MusicOrder.NAME, music, open)
-                            else -> AllAlbums(MusicOrder.NEWEST, music, open)
+                            1 -> AllAlbums(MusicOrder.NAME, from, music, open)
+                            2 -> AllAlbums(MusicOrder.NEWEST, from, music, open)
+                            else -> AllSongs(from, music)
                         }
                     }
                 }
@@ -162,14 +179,14 @@ private fun SearchField(text: String, onChange: (String) -> Unit) {
 
 /** Asks the server for something and shows it, or why that didn't work. */
 @Composable
-private fun <T : Any> Asking(name: String, ask: (uniffi.talewind_core.MusicClient) -> T, show: @Composable (T) -> Unit) {
+private fun <T : Any> Asking(from: MusicSource, name: String, ask: (MusicSource) -> T, show: @Composable (T) -> Unit) {
     val music = LocalContext.current.talewind.music
-    var tries by remember(name) { mutableIntStateOf(0) }
-    var answer by remember(name) { mutableStateOf<Result<T>?>(null) }
-    LaunchedEffect(name, tries) {
+    var tries by remember(from, name) { mutableIntStateOf(0) }
+    var answer by remember(from, name) { mutableStateOf<Result<T>?>(null) }
+    LaunchedEffect(from, name, tries) {
         answer = null
         answer = try {
-            Result.success(music.fetch(name, ask))
+            Result.success(music.fetch(from, name, ask))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -208,7 +225,7 @@ private fun AlbumList(albums: List<MusicAlbum>, showArtist: Boolean, onOpen: (Op
 
 /** All albums, read a page at a time as the person scrolls. */
 @Composable
-private fun AllAlbums(order: MusicOrder, music: Music, onOpen: (Opened) -> Unit) {
+private fun AllAlbums(order: MusicOrder, from: MusicSource, music: Music, onOpen: (Opened) -> Unit) {
     val albums = remember { mutableStateListOf<MusicAlbum>() }
     var page by remember { mutableIntStateOf(0) }
     var more by remember { mutableStateOf(true) }
@@ -224,7 +241,7 @@ private fun AllAlbums(order: MusicOrder, music: Music, onOpen: (Opened) -> Unit)
                 Waiting()
                 LaunchedEffect(page, tries) {
                     try {
-                        val next = music.fetch("albums $order $page") { it.albums(order, page.toUInt(), ALBUMS_AT_ONCE) }
+                        val next = music.fetch(from, "albums $order $page") { it.albums(order, page.toUInt(), ALBUMS_AT_ONCE) }
                         albums += next.albums
                         more = next.hasMore
                         page++
@@ -236,18 +253,59 @@ private fun AllAlbums(order: MusicOrder, music: Music, onOpen: (Opened) -> Unit)
                 }
             }
         } else if (albums.isEmpty()) {
-            item { Nothing("No albums on this server yet.") }
+            item { Nothing(none(from is PhoneSongs)) }
+        }
+    }
+}
+
+private fun none(onPhone: Boolean) =
+    if (onPhone) "No music on this phone yet.  Files that are in your book library don't show up here." else "No music on this server yet."
+
+@Composable
+private fun AllSongs(from: MusicSource, music: Music) = Asking(from, "songs", { it.allSongs().orEmpty() }) { songs ->
+    val now by music.now.collectAsState()
+    if (songs.isEmpty()) return@Asking Nothing(none(from is PhoneSongs))
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Button(onClick = { music.play(songs.shuffled(), 0) }, Modifier.padding(16.dp)) {
+                Icon(Icons.Default.Shuffle, null)
+                Text("Shuffle all")
+            }
+        }
+        itemsIndexed(songs) { i, s -> SongRow(s, null, s.artist, now?.song?.id == s.id) { music.play(songs, i) } }
+    }
+}
+
+/** Asks to read the phone's music. After two refusals Android stops asking, and only its settings help. */
+@Composable
+private fun PhonePermission(music: Music) {
+    val context = LocalContext.current
+    var refused by rememberSaveable { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) music.forget() else refused = true }
+    // The person may come back from Android's settings.
+    LifecycleResumeEffect(Unit) {
+        if (PhoneSongs.allowed(context)) music.forget()
+        onPauseOrDispose {}
+    }
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Play the MP3s and other music files on this phone.  Android asks you to allow it first.  Your audiobooks stay in the library.")
+        Button(onClick = { ask.launch(PhoneSongs.PERMISSION) }) { Text("Find my music") }
+        if (refused) {
+            Text("Talewind isn't allowed to read the music.  If Android doesn't ask again, allow it in the app's settings, under Permissions.")
+            TextButton(onClick = {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+            }) { Text("Open the app's settings") }
         }
     }
 }
 
 @Composable
-private fun Found(query: String, music: Music, onOpen: (Opened) -> Unit) {
+private fun Found(query: String, from: MusicSource, music: Music, onOpen: (Opened) -> Unit) {
     // Waits for a pause in the typing.
     var asked by remember { mutableStateOf(query) }
     LaunchedEffect(query) { delay(400); asked = query }
     if (asked.isEmpty()) return Nothing("Find artists, albums and songs.")
-    Asking("search $asked", { it.search(asked) }) { found ->
+    Asking(from, "search $asked", { it.search(asked) }) { found ->
         if (found.artists.isEmpty() && found.albums.isEmpty() && found.songs.isEmpty()) return@Asking Nothing("Nothing found.")
         val now by music.now.collectAsState()
         LazyColumn(Modifier.fillMaxSize()) {
@@ -266,7 +324,7 @@ private fun MusicHeading(text: String) =
     Text(text, Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
 
 @Composable
-private fun AlbumSongs(album: Opened, music: Music) = Asking("album ${album.id}", { it.songs(album.id) }) { songs ->
+private fun AlbumSongs(album: Opened, from: MusicSource, music: Music) = Asking(from, "album ${album.id}", { it.songs(album.id) }) { songs ->
     val now by music.now.collectAsState()
     val discs = songs.distinctBy { it.disc }.size > 1
     // On a collection, every song says whose it is.
@@ -317,8 +375,9 @@ private fun MusicCover(cover: String?, size: Int) {
     val client by context.talewind.music.client.collectAsState()
     Box(Modifier.size(size.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        val from = client ?: return@Box
         if (cover == null) return@Box
+        if (PhoneSongs.has(cover)) return@Box AsyncImage(PhoneSongs.cover(cover), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        val from = client ?: return@Box
         val request = remember(from, cover) {
             // The address holds the sign-in, so the picture is kept under its own name.
             val name = "music ${context.talewind.music.account.value?.serverUrl} $cover"

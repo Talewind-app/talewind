@@ -80,7 +80,8 @@ fun LibraryScreen(
     val playing by player.ui.collectAsState()
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     var ask by remember { mutableStateOf<Ask?>(null) }
-    val hasMusic = LocalContext.current.talewind.music.client.collectAsState().value != null
+    val music = LocalContext.current.talewind.music
+    val hasMusic = listOf(music.server.collectAsState().value, music.phone.collectAsState().value).any { it != null }
     var askCloud by remember { mutableStateOf(false) }
     val app = LocalContext.current.talewind
     val changes by app.libraryChanges.collectAsState()
