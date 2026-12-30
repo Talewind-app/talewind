@@ -3,9 +3,13 @@ package app.talewind
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.net.Uri
+import android.os.Binder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.SystemClock
+import androidx.core.app.NotificationManagerCompat
 import okhttp3.Request
 import uniffi.talewind_core.Book
 import java.io.File
@@ -15,8 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Covers for car screens, which can't read the app's files or sign in to a server. Read-only, and it only
- * has the covers of books in the library.
+ * Covers for car screens, which can't read the app's files or sign in to a server. Read-only, it only has the
+ * covers of books in the library, and it only gives them to what may see the library anyway.
  */
 class CoverProvider : ContentProvider() {
     /** Servers that didn't answer, and when. A list full of covers shouldn't wait for each one. */
@@ -24,6 +28,7 @@ class CoverProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val context = context ?: throw FileNotFoundException()
+        if (!mayAsk(context)) throw FileNotFoundException("$uri")
         val book = uri.lastPathSegment?.toLongOrNull()?.let(context.library::book) ?: throw FileNotFoundException("$uri")
         val saved = if (book.remoteItem == null) Covers.file(context, book.id) else kept(context, book.id)
         if (saved.exists()) return ParcelFileDescriptor.open(saved, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -52,6 +57,18 @@ class CoverProvider : ContentProvider() {
         return bytes
     }
 
+    /**
+     * Cars, the phone itself, and apps the person lets see their notifications, which is how a watch or a launcher
+     * shows what's playing. To any other app the covers would say what's in the library, which is nobody else's
+     * business. The same rule as for browsing the library in [PlaybackService].
+     */
+    private fun mayAsk(context: Context): Boolean {
+        if (Binder.getCallingUid() == Process.myUid()) return true
+        val asking = callingPackage ?: return false
+        if (asking in CARS || asking in NotificationManagerCompat.getEnabledListenerPackages(context)) return true
+        return runCatching { context.packageManager.getApplicationInfo(asking, 0).flags and ApplicationInfo.FLAG_SYSTEM != 0 }.getOrDefault(false)
+    }
+
     /** In the cache, so Android may clear it. A book's number can go to another book later, hence the item in the address. */
     private fun kept(context: Context, bookId: Long): File {
         val item = context.library.book(bookId)?.let { it.uri }.orEmpty()
@@ -68,6 +85,9 @@ class CoverProvider : ContentProvider() {
     companion object {
         private const val WAIT_SECS = 8L
         private const val TRY_AGAIN_MS = 60_000L
+
+        /** Android Auto isn't part of every phone's system: on some it comes from the Play Store. */
+        private val CARS = setOf("com.google.android.projection.gearhead", "com.google.android.apps.automotive.templates.host")
 
         /** The address of the book's cover, or null if it has none. */
         fun uriOf(context: Context, book: Book): Uri? =

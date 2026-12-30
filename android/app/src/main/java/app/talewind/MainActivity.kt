@@ -21,6 +21,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        talewind.libraryProblem?.let { problem ->
+            enableEdgeToEdge()
+            return setContent { MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) { LibraryTroubleScreen(problem) } }
+        }
         if (savedInstanceState == null) {
             OpenAudioActivity.handle(talewind, intent)
             PodcastWorker.handle(talewind, intent)
@@ -44,18 +48,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (talewind.libraryProblem != null) return
         OpenAudioActivity.handle(talewind, intent)
         PodcastWorker.handle(talewind, intent)
     }
 
     override fun onResume() {
         super.onResume()
+        if (talewind.libraryProblem != null) return
         // It may have been bought, or removed, while Talewind was in the background.
         talewind.supporter.value = Supporter.installed(this)
     }
 
     override fun onStart() {
         super.onStart()
+        if (talewind.libraryProblem != null) return
         talewind.onScreen = true
         FreezeWatch.start()
         // The person may come back from allowing it.

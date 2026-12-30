@@ -19,9 +19,14 @@
         <package android:name="app.talewind.supporter" />
     </queries>
 
+    <!-- No copies by Android itself, to Google or straight to a new phone: without the sign-ins' key and the right to
+         read the files, the library they'd bring back is full of books that won't play. The app's own backup knows how. -->
     <!-- Cleartext: home Audiobookshelf servers usually run on plain http:// on the local network. -->
     <application
         android:name=".TalewindApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/no_copies"
+        android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher_green_light"
         android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.NoActionBar"
@@ -259,7 +264,7 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_paths" />
         </provider>
-        <!-- Covers for car screens. Read-only, and open because each car maker's screen is a different app. -->
+        <!-- Covers for car screens. Read-only. Open because each car maker's screen is a different app; CoverProvider checks who asks. -->
         <provider
             android:name=".CoverProvider"
             android:authorities="${applicationId}.covers"

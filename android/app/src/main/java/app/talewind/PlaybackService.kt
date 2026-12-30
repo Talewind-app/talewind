@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.talewind_core.BookmarkKind
+import uniffi.talewind_core.LibraryException
 import uniffi.talewind_core.Chapter
 import uniffi.talewind_core.ServerException
 import uniffi.talewind_core.SleepTimer
@@ -242,7 +243,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun addBookmark() {
         val bookId = player.currentMediaItem?.bookId ?: return
-        library.addBookmark(bookId, player.bookPositionSecs, null)
+        if (!written("a bookmark") { library.addBookmark(bookId, player.bookPositionSecs, null) }) return
         changedInCar(CarLibrary.BOOKMARKS)
         scope.launch {
             justBookmarked = true
@@ -256,7 +257,7 @@ class PlaybackService : MediaLibraryService() {
     private fun jumpToChapter(secs: Double?) {
         val bookId = player.currentMediaItem?.bookId ?: return
         if (secs == null) return
-        library.setAutoBookmark(bookId, player.bookPositionSecs, BookmarkKind.SKIP)
+        written("the place before a jump") { library.setAutoBookmark(bookId, player.bookPositionSecs, BookmarkKind.SKIP) }
         player.seekToBookPosition(secs)
     }
 
@@ -292,7 +293,7 @@ class PlaybackService : MediaLibraryService() {
         if (inPlayer) savePlace(send = false)
         val book = library.book(wanted.bookId)
         if (inPlayer && wanted.atSecs != null && book != null) {
-            library.setAutoBookmark(book.id, player.bookPositionSecs, BookmarkKind.SKIP)
+            written("the place before a jump") { library.setAutoBookmark(book.id, player.bookPositionSecs, BookmarkKind.SKIP) }
             val items = List(player.mediaItemCount, player::getMediaItemAt)
             return LoadedBook(book, items, wanted.atSecs, player.playbackParameters.speed)
         }
@@ -639,7 +640,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun noteListening(item: MediaItem?, positionMs: Long, fresh: Boolean) {
         val bookId = item?.bookId ?: return
-        library.noteListening(bookId, item.startSecs + positionMs / 1000.0, System.currentTimeMillis() / 1000, fresh)
+        written("the listening history") { library.noteListening(bookId, item.startSecs + positionMs / 1000.0, System.currentTimeMillis() / 1000, fresh) }
     }
 
     /** Moving while paused has no later save to rely on. It's sent once the person has stopped moving. */
@@ -681,8 +682,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun store(bookId: Long, secs: Double, durationSecs: Double, send: Boolean) {
-        library.savePosition(bookId, secs, durationSecs, System.currentTimeMillis() / 1000)
-        if (!send) return
+        if (!written("the place in book $bookId") { library.savePosition(bookId, secs, durationSecs, System.currentTimeMillis() / 1000) } || !send) return
         talewind.hardcover.tell()
         val lib = library
         val client = lib.book(bookId)?.let(talewind.servers::clientFor) ?: return
@@ -691,6 +691,18 @@ class PlaybackService : MediaLibraryService() {
             runCatching { client.pushProgress(lib, bookId) }.onFailure { AppLog.w("Couldn't send the place in book $bookId", it) }
             talewind.libraryChanged()
         }
+    }
+
+    /**
+     * The player goes on when the library can't be written to, such as on a full phone: the book keeps playing, and the
+     * next save may work. Says whether it did.
+     */
+    private inline fun written(what: String, write: () -> Unit): Boolean = try {
+        write()
+        true
+    } catch (e: LibraryException) {
+        AppLog.w("Couldn't save $what", e)
+        false
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session

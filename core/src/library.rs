@@ -185,7 +185,7 @@ impl BookLibrary {
 
     /// Adds a book, or returns the existing one with the same URI.
     pub fn add_book(&self, title: String, author: Option<String>, uri: String, duration_secs: f64) -> Result<Book, LibraryError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn();
         let file = AudioFile { uri: uri.clone(), title: title.clone(), duration_secs, chapters: vec![] };
         crate::backup::reunite(&c, &title, std::slice::from_ref(&file), false)?;
         c.execute(
@@ -198,7 +198,7 @@ impl BookLibrary {
     /// Adds a book streamed from a server, or returns the one already added for that item.
     pub fn add_remote_book(&self, account: String, item_id: String, title: String, author: Option<String>, duration_secs: f64) -> Result<Book, LibraryError> {
         let uri = format!("{account}:{item_id}");
-        let c = self.conn.lock().unwrap();
+        let c = self.conn();
         c.execute(
             "INSERT OR IGNORE INTO books (title, author, uri, duration, remote_item) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![title, author, uri, duration_secs, item_id],
@@ -208,7 +208,7 @@ impl BookLibrary {
 
     /// Forgets unsent progress, for an account that was signed out.
     pub fn clear_pending_sync(&self, account: String) -> Result<(), LibraryError> {
-        self.conn.lock().unwrap().execute(
+        self.conn().execute(
             "UPDATE books SET sync_pending = 0, last_synced_at = NULL WHERE remote_item IS NOT NULL AND uri LIKE ?1",
             [format!("{account}:%")],
         )?;
@@ -217,7 +217,7 @@ impl BookLibrary {
 
     /// All books, most recently played first, then by title.
     pub fn books(&self) -> Result<Vec<Book>, LibraryError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn();
         let mut s = c.prepare(&format!(
             "SELECT {BOOK_COLS} FROM books WHERE {ONLY_BOOKS} ORDER BY last_played_at IS NULL, last_played_at DESC, title COLLATE NOCASE"
         ))?;
@@ -232,7 +232,7 @@ impl BookLibrary {
     }
 
     pub fn book(&self, id: i64) -> Result<Option<Book>, LibraryError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn();
         let mut s = c.prepare(&format!("SELECT {BOOK_COLS} FROM books WHERE id = ?1"))?;
         let mut it = s.query_map([id], row_to_book)?;
         Ok(it.next().transpose()?)
@@ -253,12 +253,12 @@ impl BookLibrary {
     }
 
     pub fn set_speed(&self, id: i64, speed: f32) -> Result<(), LibraryError> {
-        self.conn.lock().unwrap().execute("UPDATE books SET speed = ?2 WHERE id = ?1", params![id, speed])?;
+        self.conn().execute("UPDATE books SET speed = ?2 WHERE id = ?1", params![id, speed])?;
         Ok(())
     }
 
     pub fn delete_book(&self, id: i64) -> Result<(), LibraryError> {
-        self.conn.lock().unwrap().execute("DELETE FROM books WHERE id = ?1", [id])?;
+        self.conn().execute("DELETE FROM books WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -310,13 +310,15 @@ impl BookLibrary {
 }
 
 impl BookLibrary {
+    /// A panic while the library was in use must not lock it for good: SQLite rolled back whatever was
+    /// half done, so the connection is fine to use again.
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap()
+        self.conn.lock().unwrap_or_else(|stuck| stuck.into_inner())
     }
 
     /// Marks `sent` as known to the server at `now`, unless the book has moved on since it was read.
     pub(crate) fn mark_synced(&self, sent: &Book, now: i64) -> Result<(), LibraryError> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn();
         c.execute("UPDATE books SET last_synced_at = ?2 WHERE id = ?1", params![sent.id, now])?;
         c.execute(
             "UPDATE books SET sync_pending = 0 WHERE id = ?1 AND position = ?2 AND last_played_at IS ?3",
@@ -327,7 +329,7 @@ impl BookLibrary {
 
     /// Takes the server's progress, unless the book was played here since `seen` was read.
     pub(crate) fn apply_remote(&self, seen: &Book, position_secs: f64, finished: bool, played_at: i64, now: i64) -> Result<(), LibraryError> {
-        self.conn.lock().unwrap().execute(
+        self.conn().execute(
             "UPDATE books SET position = ?2, finished = ?3, last_played_at = ?4, sync_pending = 0, last_synced_at = ?6
              WHERE id = ?1 AND last_played_at IS ?5",
             params![seen.id, position_secs, finished as i64, played_at, seen.last_played_at, now],
@@ -345,6 +347,21 @@ pub fn resume_position(book: &Book, rewind_secs: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn works_again_after_a_panic_while_in_use() {
+        let lib = std::sync::Arc::new(BookLibrary::open(":memory:".into()).unwrap());
+        let b = lib.add_book("Dune".into(), None, "content:a".into(), 100.0).unwrap();
+        let held = lib.clone();
+        let broke = std::thread::spawn(move || {
+            let _c = held.conn();
+            panic!("on purpose");
+        })
+        .join();
+        assert!(broke.is_err());
+        lib.save_position(b.id, 42.0, 100.0, 1).unwrap();
+        assert_eq!(lib.book(b.id).unwrap().unwrap().position_secs, 42.0);
+    }
 
     #[test]
     fn add_list_save() {

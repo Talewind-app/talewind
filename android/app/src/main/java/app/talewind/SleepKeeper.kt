@@ -182,7 +182,9 @@ class SleepKeeper(
 
     /** The person is awake here, so this is the place to come back to in the morning. */
     private fun rememberPlace() {
-        player.currentMediaItem?.bookId?.let { context.library.setAutoBookmark(it, player.bookPositionSecs, BookmarkKind.SLEEP) }
+        // The timer still has to stop the book when the phone is full.
+        runCatching { player.currentMediaItem?.bookId?.let { context.library.setAutoBookmark(it, player.bookPositionSecs, BookmarkKind.SLEEP) } }
+            .onFailure { AppLog.w("Couldn't keep the place the sleep timer stopped at", it) }
     }
 
     /** Counts the timer down while something plays, fading out over the last seconds. */
