@@ -3,7 +3,7 @@
 Thanks for helping!  This page covers how to pick something to work on, build it, and get it merged.
 
 ## Pick an issue
-The [issues](https://github.com/elric667/talewind/issues) hold all the coming work.
+The [issues](../../issues) hold all the coming work.
 
 | Label | Meaning |
 | --- | --- |
