@@ -23,31 +23,31 @@ BookPlayer is licensed under the GNU GPL v3, and so is Talewind (see [LICENSE](L
 All coming work is in the [issues](../../issues).  [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
 
 **Planned**
-- [ ] Get Talewind ready for Google Play ([#45](../../issues/45))
-- [ ] OneDrive folders: built, but hidden until Talewind is registered with Microsoft ([#44](../../issues/44))
-- [ ] Music: what's left after playing from the phone and Subsonic servers ([#40](../../issues/40))
-- [ ] Wear OS: play books on the watch without the phone ([#37](../../issues/37))
-- [ ] Sync the library between devices ([#41](../../issues/41))
-- [ ] iPhone: build the Rust core for iOS ([#42](../../issues/42)), then a first app on it ([#43](../../issues/43))
+- [ ] Get Talewind ready for Google Play ([#8](../../issues/8))
+- [ ] OneDrive folders: built, but hidden until Talewind is registered with Microsoft ([#7](../../issues/7))
+- [ ] Music: what's left after playing from the phone and Subsonic servers ([#3](../../issues/3))
+- [ ] Wear OS: play books on the watch without the phone ([#2](../../issues/2))
+- [ ] Sync the library between devices ([#4](../../issues/4))
+- [ ] iPhone: build the Rust core for iOS ([#5](../../issues/5)), then a first app on it ([#6](../../issues/6))
 
 **Needs trying on real devices and accounts**
-- [ ] Sleep timer, shaking and long battery use on a real phone ([#47](../../issues/47))
-- [ ] Real narration at 3× and with shorter silences ([#48](../../issues/48))
-- [ ] Following along in a real narrated ebook ([#36](../../issues/36))
-- [ ] Real cloud folders ([#50](../../issues/50)) and real Plex, Jellyfin and Audiobookshelf servers ([#51](../../issues/51))
-- [ ] Hardcover with a real account ([#52](../../issues/52))
-- [ ] Unusual files ([#53](../../issues/53))
-- [ ] TalkBack and large text ([#54](../../issues/54))
+- [ ] Sleep timer, shaking and long battery use on a real phone ([#9](../../issues/9))
+- [ ] Real narration at 3× and with shorter silences ([#10](../../issues/10))
+- [ ] Following along in a real narrated ebook ([#1](../../issues/1))
+- [ ] Real cloud folders ([#11](../../issues/11)) and real Plex, Jellyfin and Audiobookshelf servers ([#12](../../issues/12))
+- [ ] Hardcover with a real account ([#13](../../issues/13))
+- [ ] Unusual files ([#14](../../issues/14))
+- [ ] TalkBack and large text ([#15](../../issues/15))
 
 **Ideas, not decided yet**
-- Read EPUBs on their own ([#55](../../issues/55))
-- Play on Chromecast speakers and TVs ([#56](../../issues/56))
-- Browse OPDS catalogues ([#59](../../issues/59))
-- Add books from .m3u lists ([#60](../../issues/60)) and .zip files ([#61](../../issues/61))
-- Rename chapters ([#63](../../issues/63))
-- Even out loud and quiet parts ([#65](../../issues/65))
-- Link new books to Hardcover automatically ([#68](../../issues/68))
-- Translate the app ([#69](../../issues/69))
+- Read EPUBs on their own ([#16](../../issues/16))
+- Play on Chromecast speakers and TVs ([#17](../../issues/17))
+- Browse OPDS catalogues ([#18](../../issues/18))
+- Add books from .m3u lists ([#19](../../issues/19)) and .zip files ([#20](../../issues/20))
+- Rename chapters ([#21](../../issues/21))
+- Even out loud and quiet parts ([#22](../../issues/22))
+- Link new books to Hardcover automatically ([#23](../../issues/23))
+- Translate the app ([#24](../../issues/24))
 
 ## Layout
 - `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clear speech above 2×, shorter pauses, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
