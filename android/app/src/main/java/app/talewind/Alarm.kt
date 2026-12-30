@@ -124,6 +124,8 @@ private fun openApp(context: Context): PendingIntent? =
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.talewind
+        // Android also calls this as the app starts, after a restart or a forced stop. A crash here would hide what's wrong.
+        if (app.libraryProblem != null) return
         when (intent.action) {
             RING -> {
                 AppLog.i("The alarm goes off")

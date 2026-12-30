@@ -29,6 +29,8 @@ import uniffi.talewind_core.chapterAt
 /** The home screen widget: the book you're on, with play and skip buttons that work while Talewind is closed. */
 class PlayerWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
+        // The widget needs the library, and a crash here would hide what's wrong.
+        if (context.talewind.libraryProblem != null) return
         val button = WidgetButton.entries.find { it.action == intent.action } ?: return super.onReceive(context, intent)
         pressButton(context, button)
     }

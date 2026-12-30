@@ -21,6 +21,7 @@ import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import uniffi.talewind_core.BookLibrary
+import uniffi.talewind_core.LibraryException
 import uniffi.talewind_core.SleepTimer
 import java.io.IOException
 
@@ -29,6 +30,13 @@ class Playing(val bookId: Long?, val positionSecs: Double, val realSpeed: Float?
 
 class TalewindApp : Application(), SingletonImageLoader.Factory {
     lateinit var library: BookLibrary
+        private set
+
+    /**
+     * Why the library couldn't be opened, such as a full phone. Nothing after it in [onCreate] has run then, so
+     * [MainActivity] shows only this, with a way to send a report. Null when all is well.
+     */
+    var libraryProblem: String? = null
         private set
     lateinit var servers: ServerAccounts
         private set
@@ -98,8 +106,15 @@ class TalewindApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         AppLog.start(this)
-        library = BookLibrary.open(getDatabasePath("library.db").also { it.parentFile?.mkdirs() }.path)
         servers = ServerAccounts(this)
+        library = try {
+            BookLibrary.open(getDatabasePath("library.db").also { it.parentFile?.mkdirs() }.path)
+        } catch (e: LibraryException) {
+            // Going on with an empty library instead would clean up the downloads and copies of the books that aren't in it.
+            AppLog.w("The library couldn't be opened", e)
+            libraryProblem = e.message ?: "$e"
+            return
+        }
         followNetwork()
         settings = Settings(this)
         downloads = Downloads(this)
