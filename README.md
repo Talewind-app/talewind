@@ -1,8 +1,53 @@
+<p align="center">
+  <img src="design/icons/talewind-android.svg" width="128" alt="Talewind's icon: an open book with a play button and wind">
+</p>
+
 # Talewind
 
 A local-first audiobook player for Android, with a shared Rust core so an iPhone app can reuse it later.
 
-Talewind is derived from [BookPlayer](https://github.com/TortugaPower/BookPlayer) by Tortuga Power and its contributors, and is licensed under the GNU GPL v3 (see `LICENSE`).
+## Credit to BookPlayer
+Talewind is a port of [BookPlayer](https://github.com/TortugaPower/BookPlayer), the open-source audiobook player for iPhone by Tortuga Power and its contributors.  It follows BookPlayer's features and reuses some of its logic, such as smart rewind and the sleep timer, rewritten in Rust and Kotlin for Android.  Thank you to everyone who built it.
+
+Talewind is a separate project with its own name and icon.  BookPlayer's makers don't run it or answer for it, so please send Talewind's problems here and not to them.
+
+BookPlayer is licensed under the GNU GPL v3, and so is Talewind (see [LICENSE](LICENSE)).  You may use, study, change and share the code, as long as what you share stays under the same license.
+
+## What works
+- **Books on the phone:** single files, folders, cloud folders, books in many files, video, PDFs and ebooks that come with a book, and chapters from .cue files.
+- **Listening:** chapters, bookmarks, speed, sleep timer, alarm, autoplay, your own order, listening history, stats and goals.
+- **Servers:** Audiobookshelf, Jellyfin and Plex, with streaming, downloads and your place kept in step both ways.
+- **Also:** podcasts, music from the phone or a Subsonic server, Android Auto, a home screen widget, a Wear OS remote and Hardcover.
+
+## What still needs doing
+All coming work is in the [issues](https://github.com/elric667/talewind/issues).  [CONTRIBUTING.md](CONTRIBUTING.md) says how to help.
+
+**Planned**
+- [ ] Get Talewind ready for Google Play ([#45](https://github.com/elric667/talewind/issues/45))
+- [ ] OneDrive folders: built, but hidden until Talewind is registered with Microsoft ([#44](https://github.com/elric667/talewind/issues/44))
+- [ ] Music: what's left after playing from the phone and Subsonic servers ([#40](https://github.com/elric667/talewind/issues/40))
+- [ ] Wear OS: play books on the watch without the phone ([#37](https://github.com/elric667/talewind/issues/37))
+- [ ] Sync the library between devices ([#41](https://github.com/elric667/talewind/issues/41))
+- [ ] iPhone: build the Rust core for iOS ([#42](https://github.com/elric667/talewind/issues/42)), then a first app on it ([#43](https://github.com/elric667/talewind/issues/43))
+
+**Needs trying on real devices and accounts**
+- [ ] Sleep timer, shaking and long battery use on a real phone ([#47](https://github.com/elric667/talewind/issues/47))
+- [ ] Real narration at 3× and with shorter silences ([#48](https://github.com/elric667/talewind/issues/48))
+- [ ] Following along in a real narrated ebook ([#36](https://github.com/elric667/talewind/issues/36))
+- [ ] Real cloud folders ([#50](https://github.com/elric667/talewind/issues/50)) and real Plex, Jellyfin and Audiobookshelf servers ([#51](https://github.com/elric667/talewind/issues/51))
+- [ ] Hardcover with a real account ([#52](https://github.com/elric667/talewind/issues/52))
+- [ ] Unusual files ([#53](https://github.com/elric667/talewind/issues/53))
+- [ ] TalkBack and large text ([#54](https://github.com/elric667/talewind/issues/54))
+
+**Ideas, not decided yet**
+- Read EPUBs on their own ([#55](https://github.com/elric667/talewind/issues/55))
+- Play on Chromecast speakers and TVs ([#56](https://github.com/elric667/talewind/issues/56))
+- Browse OPDS catalogues ([#59](https://github.com/elric667/talewind/issues/59))
+- Add books from .m3u lists ([#60](https://github.com/elric667/talewind/issues/60)) and .zip files ([#61](https://github.com/elric667/talewind/issues/61))
+- Rename chapters ([#63](https://github.com/elric667/talewind/issues/63))
+- Even out loud and quiet parts ([#65](https://github.com/elric667/talewind/issues/65))
+- Link new books to Hardcover automatically ([#68](https://github.com/elric667/talewind/issues/68))
+- Translate the app ([#69](https://github.com/elric667/talewind/issues/69))
 
 ## Layout
 - `core/`: Rust library (library model, playback state, chapters, bookmarks, sleep timer, clear speech above 2×, shorter pauses, clients for Audiobookshelf, Jellyfin and Plex), exposed to Kotlin via UniFFI.
@@ -43,13 +88,6 @@ Servers > Audiobookshelf > *Use single sign-on* signs in on the page of the serv
 
 ## Android Auto
 Talewind shows up in Android Auto by itself once it's installed from Google Play. A build from anywhere else is hidden until you allow it: in Android Auto's settings on the phone, tap *Version* ten times, open *Developer settings* from the menu, and turn on *Unknown sources*.
-
-## Roadmap
-1. Local player: import (files, linked folders that pick up new books, cloud folders, files from other apps, multi-file books, video, PDFs that come with a book, its ebook that can follow the audio, chapters from .cue files), folders, your own order, chapters, bookmarks, listening history, sleep timer, speed, autoplay. In.
-2. Servers: Audiobookshelf, Jellyfin and Plex (browse by title, author and series, stream, two-way progress, Cloudflare Access, a home and an outside address for one server, background downloads) are in.
-3. Android Auto and starting from headphones are in. A home screen widget and listening stats with goals, milestones and types of books are in too.  Books can be linked to Hardcover.  Podcasts have a section of their own, and so does music, from the phone or a Subsonic server. A Wear OS app controls the player on the phone.  Next: playing books on the watch itself.
-4. Optional cloud sync (own backend).
-5. iPhone app on the same core.
 
 ## Alarm
 Settings > Alarm goes on with the last book at a set time, once or on chosen days.  Android asks to allow alarms the first time.  The phone's own alarm sound rings instead when the book can't play, or when the last one is finished.
