@@ -243,7 +243,8 @@ private fun FolderMenu(shelves: List<LinkedShelf>, library: LibraryViewModel) {
 @Composable
 private fun SearchBar(query: String, library: LibraryViewModel) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    // Coming back to a search that was left open is for its results, without the keyboard over them.
+    LaunchedEffect(Unit) { if (query.isEmpty()) focus.requestFocus() }
     TopAppBar(
         title = {
             TextField(
