@@ -13,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
     private val vm: PlayerViewModel by viewModels()
@@ -128,17 +130,43 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     OfferCrashReport { screen = Screen.Report }
     val toLibrary = { screen = Screen.Library }
     RingingAlarm()
-    when {
-        pdf != null -> pdf?.let { PdfScreen(it) }
-        ebook != null -> ebook?.let { EbookScreen(it, vm) }
-        screen == Screen.Report -> BugReportScreen(onBack = { screen = Screen.Settings })
-        showPlayer -> PlayerScreen(vm, snackbar)
-        screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
-        screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
-        screen == Screen.Storage -> StorageScreen(onBack = { screen = Screen.Settings })
-        screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
-        screen == Screen.Podcasts -> PodcastsScreen(vm, snackbar, onBack = toLibrary)
-        screen == Screen.Music -> MusicScreen(snackbar, onBack = toLibrary)
-        else -> LibraryScreen(library, vm, snackbar, onOpenPodcasts = { screen = Screen.Podcasts }, onOpenMusic = { app.music.findPhoneSongs(); screen = Screen.Music }, onOpenServer = { servers.showAll(); screen = Screen.Server }, onOpenSettings = { screen = Screen.Settings })
+    val here = when (screen) {
+        Screen.Library -> Place.Library
+        Screen.Podcasts -> Place.Podcasts
+        Screen.Music -> Place.Music
+        Screen.Server -> Place.Servers
+        Screen.Settings, Screen.Stats, Screen.Storage, Screen.Report -> Place.Settings
+    }
+    val go = { place: Place ->
+        // Once more on Library goes to the top of it, out of any folder or search.
+        if (place == Place.Library && screen == Screen.Library && !showPlayer) library.openFolder(null)
+        vm.showPlayer.value = false
+        screen = when (place) {
+            Place.Library -> Screen.Library
+            Place.Podcasts -> Screen.Podcasts
+            Place.Music -> Screen.Music.also { app.music.findPhoneSongs() }
+            Place.Servers -> Screen.Server.also { servers.showAll() }
+            Place.Settings -> Screen.Settings
+        }
+    }
+    val fullScreen by vm.fullScreen.collectAsState()
+    val prefs by app.settings.prefs.collectAsState()
+    val video by remember { vm.ui.map { it.videoAspect != null }.distinctUntilChanged() }.collectAsState(false)
+    // Not where the page needs the whole screen, or over a report, which a stray tap would throw away.
+    val showPlaces = pdf == null && ebook == null && screen != Screen.Report && !(showPlayer && fullScreen && video && prefs.showVideo)
+    WithPlaces(showPlaces, here.takeIf { !showPlayer }, go) {
+        when {
+            pdf != null -> pdf?.let { PdfScreen(it) }
+            ebook != null -> ebook?.let { EbookScreen(it, vm) }
+            screen == Screen.Report -> BugReportScreen(onBack = { screen = Screen.Settings })
+            showPlayer -> PlayerScreen(vm, snackbar)
+            screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
+            screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
+            screen == Screen.Storage -> StorageScreen(onBack = { screen = Screen.Settings })
+            screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
+            screen == Screen.Podcasts -> PodcastsScreen(vm, snackbar, onBack = toLibrary)
+            screen == Screen.Music -> MusicScreen(snackbar, onBack = toLibrary)
+            else -> LibraryScreen(library, vm, snackbar, onGo = go)
+        }
     }
 }

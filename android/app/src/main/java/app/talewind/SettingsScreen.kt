@@ -49,7 +49,7 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
             LinkedFolderSettings()
 
             Heading("Skipping")
-            val seconds = listOf(5, 10, 15, 20, 30, 45, 60, 90, 120).map { it to "$it seconds" }
+            val seconds = Prefs.SKIPS.map { it to "$it seconds" }
             Choice("Skip back", p.skipBackSecs, seconds) { v -> settings.update { it.copy(skipBackSecs = v) } }
             Choice("Skip forward", p.skipForwardSecs, seconds) { v -> settings.update { it.copy(skipForwardSecs = v) } }
             Choice(

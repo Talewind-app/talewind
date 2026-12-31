@@ -82,7 +82,12 @@ data class Prefs(
 ) {
     fun sortIn(folder: Long?) = if (folder == null) rootSort else folderSort
 
-    companion object { const val END_OF_CHAPTER = -1 }
+    companion object {
+        const val END_OF_CHAPTER = -1
+
+        /** The lengths a skip button can have, in seconds. */
+        val SKIPS = listOf(5, 10, 15, 20, 30, 45, 60, 90, 120)
+    }
 }
 
 /** The app's settings, saved as they change. */
