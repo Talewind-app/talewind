@@ -71,21 +71,15 @@ fun LibraryScreen(
     library: LibraryViewModel,
     player: PlayerViewModel,
     snackbar: SnackbarHostState,
-    onOpenPodcasts: () -> Unit,
-    onOpenMusic: () -> Unit,
-    onOpenServer: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onGo: (Place) -> Unit,
 ) {
     val ui by library.ui.collectAsState()
     val playing by player.ui.collectAsState()
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     var ask by remember { mutableStateOf<Ask?>(null) }
-    val music = LocalContext.current.talewind.music
-    val hasMusic = listOf(music.server.collectAsState().value, music.phone.collectAsState().value).any { it != null }
+    val hasMusic = hasMusic()
+    val hasPodcasts = hasPodcasts()
     var askCloud by remember { mutableStateOf(false) }
-    val app = LocalContext.current.talewind
-    val changes by app.libraryChanges.collectAsState()
-    val hasPodcasts = remember(changes) { app.library.podcasts().isNotEmpty() }
     val linked = LocalContext.current.talewind.linked
     val checking by linked.progress.collectAsState()
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) library.importFiles(it) }
@@ -105,13 +99,8 @@ fun LibraryScreen(
                     },
                     actions = {
                         IconButton(onClick = { library.search("") }) { Icon(Icons.Default.Search, "Search") }
-                        // Only for those who use them: this is a book player first.
-                        if (hasPodcasts) IconButton(onClick = onOpenPodcasts) { Icon(Icons.Default.Podcasts, "Podcasts") }
-                        if (hasMusic) IconButton(onClick = onOpenMusic) { Icon(Icons.Default.MusicNote, "Music") }
                         SortMenu(ui.sort, prefs.grid, library)
                         SyncButton(player)
-                        IconButton(onClick = onOpenServer) { Icon(Icons.Default.Cloud, "Connections") }
-                        IconButton(onClick = onOpenSettings) { Icon(Icons.Default.Settings, "Settings") }
                     },
                 )
             }
@@ -125,10 +114,10 @@ fun LibraryScreen(
                         MenuItem("Add files", Icons.Default.AudioFile) { open = false; files.launch(Importer.PICKABLE) }
                         MenuItem("Add a folder", Icons.Default.DriveFolderUpload) { open = false; tree.launch(null) }
                         MenuItem("Add a cloud folder", Icons.Default.CloudDownload) { open = false; askCloud = true }
-                        MenuItem("Connect to a server", Icons.Default.Cloud) { open = false; onOpenServer() }
+                        MenuItem("Connect to a server", Icons.Default.Cloud) { open = false; onGo(Place.Servers) }
                         MenuItem("New library folder", Icons.Default.CreateNewFolder) { open = false; ask = Ask.NewFolder }
-                        if (!hasPodcasts) MenuItem("Podcasts", Icons.Default.Podcasts) { open = false; onOpenPodcasts() }
-                        if (!hasMusic) MenuItem("Music", Icons.Default.MusicNote) { open = false; onOpenMusic() }
+                        if (!hasPodcasts) MenuItem("Podcasts", Icons.Default.Podcasts) { open = false; onGo(Place.Podcasts) }
+                        if (!hasMusic) MenuItem("Music", Icons.Default.MusicNote) { open = false; onGo(Place.Music) }
                     }
                 }
             }

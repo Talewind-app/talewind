@@ -45,7 +45,7 @@ import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.chapterAt
 import kotlin.math.roundToInt
 
-private enum class Panel { Chapters, Bookmarks, History, Speed, Sleep, Clip }
+private enum class Panel { Chapters, Bookmarks, History, Speed, Sleep, Skips, Clip }
 
 /** The small player at the bottom of the other screens. Tapping it opens the full one. */
 @Composable
@@ -151,6 +151,7 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
                 Panel.History -> HistoryList(vm, ui, onJump = { vm.jumpTo(it); panel = null })
                 Panel.Speed -> SpeedPanel(vm, ui)
                 Panel.Sleep -> SleepPanel(vm, ui, onDone = { panel = null })
+                Panel.Skips -> SkipPanel(prefs)
                 Panel.Clip -> ui.book?.let { ClipPanel(it, ui.durationSecs, clipFrom, onListen = vm::pause, onDone = { panel = null }) }
             }
         }
@@ -202,6 +203,9 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
             TextButton(onClick = { onPanel(Panel.Sleep) }) {
                 Icon(Icons.Default.Bedtime, sleepLabel(ui.sleep))
                 sleepText(ui.sleep)?.let { Text(it, Modifier.padding(start = 6.dp).clearAndSetSemantics {}) }
+            }
+            TextButton(onClick = { onPanel(Panel.Skips) }) {
+                Text("Skips", Modifier.semantics { contentDescription = "Skip lengths, back ${prefs.skipBackSecs} and forward ${prefs.skipForwardSecs} seconds" }, softWrap = false)
             }
             TextButton(onClick = { onPanel(Panel.Chapters) }, enabled = ui.chapters.isNotEmpty()) {
                 Icon(Icons.AutoMirrored.Filled.List, contentDescription = null)
@@ -417,6 +421,28 @@ private fun SpeedPanel(vm: PlayerViewModel, ui: PlayerUi) {
         }
     }
     if (showSupporter) SupporterDialog(onDismiss = { showSupporter = false })
+}
+
+/** How far the skip buttons go, everywhere: here, on the lock screen, in the widget and on a watch. */
+@Composable
+private fun SkipPanel(prefs: Prefs) {
+    val settings = LocalContext.current.talewind.settings
+    PanelTitle("Skip lengths")
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+        SkipChoice("Back", prefs.skipBackSecs) { v -> settings.update { it.copy(skipBackSecs = v) } }
+        SkipChoice("Forward", prefs.skipForwardSecs) { v -> settings.update { it.copy(skipForwardSecs = v) } }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SkipChoice(title: String, secs: Int, onPick: (Int) -> Unit) {
+    Text(title, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Prefs.SKIPS.forEach { s ->
+            FilterChip(selected = s == secs, onClick = { onPick(s) }, label = { Text("$s s", Modifier.semantics { contentDescription = "$title $s seconds" }) })
+        }
+    }
 }
 
 private const val MOST_SLEEP_CHAPTERS = 10
