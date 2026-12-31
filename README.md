@@ -33,7 +33,6 @@ All coming work is in the [issues](../../issues).  [CONTRIBUTING.md](CONTRIBUTIN
 - [ ] Sleep timer, shaking and long battery use on a real phone ([#9](../../issues/9))
 - [ ] Real narration at 3× and with shorter silences ([#10](../../issues/10))
 - [ ] Following along in a real narrated ebook ([#1](../../issues/1))
-- [ ] OneDrive folders with a real account ([#7](../../issues/7))
 - [ ] Real cloud folders ([#11](../../issues/11)) and real Plex, Jellyfin and Audiobookshelf servers ([#12](../../issues/12))
 - [ ] Hardcover with a real account ([#13](../../issues/13))
 - [ ] Unusual files ([#14](../../issues/14))
