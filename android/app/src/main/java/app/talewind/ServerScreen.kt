@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,9 +56,10 @@ import uniffi.talewind_core.ServerGrouping
 import uniffi.talewind_core.ServerItem
 import uniffi.talewind_core.ServerKind
 
+/** `kept` remembers where the lists were while another screen shows. The sign-in form is left out of that. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
+fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: SnackbarHostState, kept: SaveableStateHolder, onBack: () -> Unit) {
     val ui by servers.ui.collectAsState()
     val accounts = LocalContext.current.talewind.servers
     val clients by accounts.clients.collectAsState()
@@ -107,7 +109,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
                 }
             }
             if (ui.signedIn) {
-                Browser(ui, servers, playing.book?.takeIf { it.account == ui.account }, coverUrl = { clients[ui.account]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.account.orEmpty(), it) }, onDownload = { player.downloadFromServer(ui.account.orEmpty(), it) })
+                kept.SaveableStateProvider("server") { Browser(ui, servers, playing.book?.takeIf { it.account == ui.account }, coverUrl = { clients[ui.account]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.account.orEmpty(), it) }, onDownload = { player.downloadFromServer(ui.account.orEmpty(), it) }) }
             } else {
                 key(ui.kind, ui.account) { SignInForm(ui, servers, onForget = ui.account?.takeIf { library.isEmpty() && it !in clients }?.let { { servers.forget(it) } }, onSignedIn = { player.syncWithServers() }) }
             }

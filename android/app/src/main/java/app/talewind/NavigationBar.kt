@@ -12,7 +12,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 
 /**
  * The places in the bar that's on nearly every screen, the player included. Library and Series are those
@@ -100,4 +102,10 @@ fun WithPlaces(show: Boolean, places: List<Place>, here: Place?, onGo: (Place) -
 }
 
 @Composable
-private fun PlaceName(place: Place, among: List<Place>) = Text(if (place == Place.Phone && Place.Library !in among) Place.Library.title else place.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun PlaceName(place: Place, among: List<Place>) {
+    // Five names side by side have no room to double in size.
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1.3f))) {
+        Text(if (place == Place.Phone && Place.Library !in among) Place.Library.title else place.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}

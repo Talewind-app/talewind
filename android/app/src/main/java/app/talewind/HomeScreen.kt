@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,7 +33,7 @@ private class Tile(val key: String, val title: String, val author: String?, val 
 /** Covers to go on with: the books that are started, the one in the player first, and what the server suggests. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(player: PlayerViewModel, servers: ServerViewModel, snackbar: SnackbarHostState, left: List<Place>, onGo: (Place) -> Unit, onConnect: () -> Unit) {
+fun HomeScreen(player: PlayerViewModel, servers: ServerViewModel, snackbar: SnackbarHostState, at: LazyListState, left: List<Place>, onGo: (Place) -> Unit, onConnect: () -> Unit) {
     val app = LocalContext.current.talewind
     val playing by player.ui.collectAsState()
     val changes by app.libraryChanges.collectAsState()
@@ -79,7 +80,7 @@ fun HomeScreen(player: PlayerViewModel, servers: ServerViewModel, snackbar: Snac
             }
             return@Scaffold
         }
-        LazyColumn(Modifier.padding(pad).fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        LazyColumn(Modifier.padding(pad).fillMaxSize(), state = at, contentPadding = PaddingValues(bottom = 16.dp)) {
             if (started.isNotEmpty()) item(key = "started") { Shelf("Continue listening", started) }
             items(suggested, key = { "shelf:${it.first}" }) { (name, tiles) -> Shelf(name, tiles) }
         }

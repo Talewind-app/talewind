@@ -5,7 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -24,7 +24,7 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack: () -> Unit, onOpenStats: () -> Unit, onOpenStorage: () -> Unit, onReport: () -> Unit) {
+fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, at: ScrollState, onBack: () -> Unit, onOpenStats: () -> Unit, onOpenStorage: () -> Unit, onReport: () -> Unit) {
     val app = LocalContext.current.talewind
     val settings = app.settings
     val p by settings.prefs.collectAsState()
@@ -38,7 +38,7 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, onBack:
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(at)) {
             ListItem(
                 modifier = Modifier.clickable(onClick = onOpenStats),
                 headlineContent = { Text("Listening stats") },

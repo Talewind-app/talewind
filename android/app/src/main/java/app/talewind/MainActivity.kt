@@ -9,12 +9,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import uniffi.talewind_core.ServerGrouping
 
 class MainActivity : ComponentActivity() {
@@ -143,18 +147,22 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     }
     val (bar, left) = places(server.account.takeIf { server.signedIn }, here)
     val connect = { servers.showAll(); screen = Screen.Server }
+    val scope = rememberCoroutineScope()
+    val kept = rememberSaveableStateHolder()
+    val homeAt = rememberLazyListState()
+    val settingsAt = rememberScrollState()
     val go = { place: Place ->
         // Once more on the same place goes to the top of it, out of any folder, series or search.
         val again = place == here && !showPlayer
         vm.showPlayer.value = false
         screen = when (place) {
-            Place.Home -> Screen.Home
+            Place.Home -> Screen.Home.also { if (again) scope.launch { homeAt.animateScrollToItem(0) } }
             Place.Library -> Screen.Server.also { servers.browse(series = false, top = again) }
             Place.Series -> Screen.Server.also { servers.browse(series = true, top = again) }
             Place.Phone -> Screen.Library.also { if (again) library.openFolder(null) }
             Place.Podcasts -> Screen.Podcasts
             Place.Music -> Screen.Music.also { app.music.findPhoneSongs() }
-            Place.Settings -> Screen.Settings
+            Place.Settings -> Screen.Settings.also { if (again) scope.launch { settingsAt.animateScrollTo(0) } }
         }
     }
     val fullScreen by vm.fullScreen.collectAsState()
@@ -172,14 +180,14 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
                 vm.showPlayer.value = false
                 screen = Screen.Server
             })
-            screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toHome)
-            screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toHome, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
+            screen == Screen.Server -> ServerScreen(servers, vm, snackbar, kept, onBack = toHome)
+            screen == Screen.Settings -> SettingsScreen(vm, snackbar, settingsAt, onBack = toHome, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
             screen == Screen.Storage -> StorageScreen(onBack = { screen = Screen.Settings })
             screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
             screen == Screen.Podcasts -> PodcastsScreen(vm, snackbar, onBack = toHome)
             screen == Screen.Music -> MusicScreen(snackbar, onBack = toHome)
             screen == Screen.Library -> LibraryScreen(library, vm, snackbar, title = if (Place.Library in bar) Place.Phone.title else "Library", onBack = toHome, onGo = go, onConnect = connect)
-            else -> HomeScreen(vm, servers, snackbar, left, onGo = go, onConnect = connect)
+            else -> HomeScreen(vm, servers, snackbar, homeAt, left, onGo = go, onConnect = connect)
         }
     }
 }

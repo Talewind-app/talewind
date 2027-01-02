@@ -137,6 +137,9 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
             go(uiFor(account).copy(by = by))
         } else if (top || series != (ui.by == ServerGrouping.SERIES)) {
             listBy(by)
+        } else if (!ui.busy && ui.items.isEmpty() && ui.groups.isEmpty()) {
+            // The server may be back since.
+            retry()
         }
     }
 
@@ -320,7 +323,8 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     private fun list(libraryId: String?, by: ServerGrouping?, unread: Boolean) {
         searching?.cancel()
         startOver(libraryId, by, unread)
-        run { loadPage() }
+        // There's no library yet when the server couldn't be reached before.
+        run { if (libraryId == null) loadLibraries() else loadPage() }
     }
 
     private fun startOver(libraryId: String?, by: ServerGrouping?, unread: Boolean = false) {

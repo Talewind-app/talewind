@@ -122,13 +122,13 @@ class ServerAccounts(context: Context) {
     fun knownSeries(book: Book): List<ServerSeries>? = series[book.uri]
 
     /** Asks the server for them; empty when it can't be reached. Not on the main thread. */
-    fun seriesOf(book: Book): List<ServerSeries> = knownSeries(book) ?: try {
-        clientFor(book)?.seriesOf(book.remoteItem ?: return emptyList())?.also { found ->
-            series[book.uri] = found
-            if (found.isNotEmpty()) noteSeries(listOf(book.uri to found.joinToString(", ") { s -> s.group.name + s.number?.let { " #$it" }.orEmpty() }))
-        }.orEmpty()
-    } catch (e: ServerException) {
-        emptyList()
+    fun seriesOf(book: Book): List<ServerSeries> {
+        knownSeries(book)?.let { return it }
+        val item = book.remoteItem ?: return emptyList()
+        val found = try { clientFor(book)?.seriesOf(item) } catch (e: ServerException) { null } ?: return emptyList()
+        series[book.uri] = found
+        if (found.isNotEmpty()) noteSeries(listOf(book.uri to found.joinToString(", ") { s -> s.group.name + s.number?.let { " #$it" }.orEmpty() }))
+        return found
     }
 
     /** What to call the server a book comes from. Null for local books. */
