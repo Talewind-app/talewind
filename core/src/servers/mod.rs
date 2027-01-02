@@ -687,6 +687,33 @@ impl ServerClient {
         }
     }
 
+    /// The book after this one in its series, by number, if the server knows their numbers.
+    pub fn next_in_series(&self, item_id: String, include_finished: bool) -> Result<Option<ServerItem>> {
+        let in_series = self.series_of(item_id.clone())?;
+        let finished = if include_finished || in_series.is_empty() { Vec::new() } else { self.finished()? };
+        for s in in_series {
+            // Without numbers nobody knows the order.
+            let Some(number) = s.number else { continue };
+            let (mut page, mut passed) = (0, false);
+            loop {
+                let books = self.group_items(s.library_id.clone(), ServerGrouping::Series, s.group.id.clone(), page, 100)?;
+                for b in books.items {
+                    if b.id == item_id {
+                        passed = true;
+                    } else if passed && !finished.contains(&b.id) && b.series_number.as_ref().is_some_and(|n| *n != number) {
+                        // The same number is another edition of the same book.
+                        return Ok(Some(b));
+                    }
+                }
+                if !books.has_more {
+                    break;
+                }
+                page += 1;
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether this kind of server can list a library's series.  All of them can list its authors.
     pub fn has_series(&self) -> bool {
         self.kind == ServerKind::Audiobookshelf

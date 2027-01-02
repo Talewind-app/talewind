@@ -131,6 +131,23 @@ class ServerAccounts(context: Context) {
         return found
     }
 
+    private val nextFile = context.getSharedPreferences("next", Context.MODE_PRIVATE)
+    private val nextBooks = ConcurrentHashMap<Pair<String, Boolean>, ServerItem>()
+
+    /** The next book in the series of this one, asked once. Throws [ServerException]. Not on the main thread. */
+    fun nextInSeries(book: Book, includeFinished: Boolean): ServerItem? {
+        nextBooks[book.uri to includeFinished]?.let { return it }
+        val item = book.remoteItem ?: return null
+        val client = clientFor(book) ?: return null
+        val next = client.nextInSeries(item, includeFinished)
+        nextFile.edit().apply { if (next == null) remove(book.uri) else putString(book.uri, "${book.account}:${next.id}") }.apply()
+        if (next != null) nextBooks[book.uri to includeFinished] = next
+        return next
+    }
+
+    /** The address of the next book as the server last said, for when it's away. */
+    fun knownNext(book: Book): String? = nextFile.getString(book.uri, null)
+
     /** What to call the server a book comes from. Null for local books. */
     fun nameFor(book: Book): String? = book.server?.let { kind -> _connections.value.firstOrNull { it.account == book.account }?.name ?: kind.label }
 

@@ -66,8 +66,9 @@ fun SettingsScreen(player: PlayerViewModel, snackbar: SnackbarHostState, at: Scr
                 "Cuts long silences short at every speed. The words themselves don't get faster.",
             ) { v -> if (supporter) settings.update { it.copy(shortenSilences = v) } else showSupporter = true }
             Toggle("Shorten pauses above 2.5×", p.shortenPauses, "Keeps the words clearer: at 3× they play at 2.5×, and shorter pauses make up the difference.") { v -> settings.update { it.copy(shortenPauses = v) } }
+            Toggle("Continue a series", p.autoplaySeries, "When a book from Audiobookshelf ends, go on with the next one in its series.") { v -> settings.update { it.copy(autoplaySeries = v) } }
             Toggle("Play the next book", p.autoplay, "When a book ends, go on with the next one in the same folder.") { v -> settings.update { it.copy(autoplay = v) } }
-            if (p.autoplay) Toggle("Include finished books", p.autoplayFinished) { v -> settings.update { it.copy(autoplayFinished = v) } }
+            if (p.autoplaySeries || p.autoplay) Toggle("Include finished books", p.autoplayFinished) { v -> settings.update { it.copy(autoplayFinished = v) } }
 
             Heading("Sleep timer")
             SleepSettings(p, settings)

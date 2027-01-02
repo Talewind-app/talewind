@@ -30,6 +30,8 @@ data class Prefs(
     val shortenPauses: Boolean = true,
     /** At every speed, cut long silences short. An extra of the Supporter app. */
     val shortenSilences: Boolean = false,
+    /** After a book from a server, go on with the next one in its series. */
+    val autoplaySeries: Boolean = true,
     val autoplay: Boolean = false,
     val autoplayFinished: Boolean = true,
     /** Start the last sleep timer again whenever playback resumes. */
@@ -105,7 +107,7 @@ class Settings(context: Context, name: String = "settings") {
             .putInt("smartRewind", p.smartRewindSecs)
             .putBoolean("globalSpeedOn", p.globalSpeedOn).putFloat("globalSpeed", p.globalSpeed)
             .putBoolean("boost", p.boostVolume).putBoolean("playAlong", p.playAlong).putBoolean("shortenPauses", p.shortenPauses).putBoolean("shortenSilences", p.shortenSilences)
-            .putBoolean("autoplay", p.autoplay).putBoolean("autoplayFinished", p.autoplayFinished)
+            .putBoolean("autoplaySeries", p.autoplaySeries).putBoolean("autoplay", p.autoplay).putBoolean("autoplayFinished", p.autoplayFinished)
             .putBoolean("autoSleep", p.autoSleep).putInt("lastSleep", p.lastSleep)
             .putBoolean("autoSleepHoursOn", p.autoSleepHoursOn).putInt("autoSleepFrom", p.autoSleepFrom).putInt("autoSleepUntil", p.autoSleepUntil)
             .putBoolean("shakeResetsSleep", p.shakeResetsSleep).putString("shakeStrength", p.shakeStrength.name)
@@ -135,6 +137,7 @@ class Settings(context: Context, name: String = "settings") {
             playAlong = store.getBoolean("playAlong", d.playAlong),
             shortenPauses = store.getBoolean("shortenPauses", d.shortenPauses),
             shortenSilences = store.getBoolean("shortenSilences", d.shortenSilences),
+            autoplaySeries = store.getBoolean("autoplaySeries", d.autoplaySeries),
             autoplay = store.getBoolean("autoplay", d.autoplay),
             autoplayFinished = store.getBoolean("autoplayFinished", d.autoplayFinished),
             autoSleep = store.getBoolean("autoSleep", d.autoSleep),

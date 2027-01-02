@@ -78,6 +78,15 @@ impl Fake {
                     "metadata": { "title": id, "series": { "id": "s1", "name": "Dune", "sequence": n } } } });
                 (200, json!({ "results": [part("p1", json!("1")), part("p2", json!("1.5")), part("p3", Value::Null)], "total": 5 }))
             }
+            ("GET", "/api/libraries/l1/items") if path.contains("sort=sequence&filter=series.bG9uZw%3D%3D&") => {
+                let part = |id: &str, n: Value| json!({ "id": id, "mediaType": "book", "media": { "duration": 9,
+                    "metadata": { "title": id, "series": { "id": "long", "name": "Long", "sequence": n } } } });
+                let all = [part("n0", Value::Null), part("n1", json!("1")), part("n1b", json!("1")), part("p1", json!("2")), part("n3", json!("3"))];
+                (200, json!({ "results": all, "total": 5 }))
+            }
+            ("GET", "/api/items/n0") => (200, json!({ "libraryId": "l1", "media": { "metadata": { "series": [{ "id": "long", "name": "Long", "sequence": null }] } } })),
+            ("GET", "/api/items/n1") => (200, json!({ "libraryId": "l1", "media": { "metadata": { "series": [{ "id": "long", "name": "Long", "sequence": "1" }] } } })),
+            ("GET", "/api/items/n3") => (200, json!({ "libraryId": "l1", "media": { "metadata": { "series": [{ "id": "long", "name": "Long", "sequence": "3" }] } } })),
             ("GET", "/api/libraries/l1/personalized") => (200, json!([
                 { "id": "continue-listening", "label": "Continue Listening", "type": "book", "entities": [book] },
                 { "id": "continue-series", "label": "Continue Series", "type": "book", "entities": [book, ebook] },
@@ -218,6 +227,17 @@ fn finds_unread_books_and_the_series_of_a_book() {
     let dune = ServerGroup { id: "s1".into(), name: "Dune".into(), books: None };
     assert_eq!(series[0], ServerSeries { library_id: "l1".into(), group: dune, number: Some("1".into()) });
     assert_eq!((series.len(), &series[1].number), (2, &None));
+}
+
+#[test]
+fn finds_the_next_book_in_a_series() {
+    let (c, _, _) = sign_in(Fake::default());
+    let next = |id: &str, finished| c.next_in_series(id.into(), finished).unwrap().map(|b| b.id);
+    // Not the other edition of book 1.
+    assert_eq!(next("n1", true).as_deref(), Some("p1"));
+    assert_eq!(next("n1", false).as_deref(), Some("n3"));
+    assert_eq!(next("n3", true), None);
+    assert_eq!(next("n0", true), None);
 }
 
 #[test]
