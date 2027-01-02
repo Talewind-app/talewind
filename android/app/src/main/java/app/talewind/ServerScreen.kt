@@ -109,7 +109,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
                 }
             }
             if (ui.signedIn) {
-                kept.SaveableStateProvider("server") { Browser(ui, servers, playing.book?.takeIf { it.account == ui.account }, coverUrl = { clients[ui.account]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.account.orEmpty(), it) }, onDownload = { player.downloadFromServer(ui.account.orEmpty(), it) }) }
+                Browser(ui, servers, kept, playing.book?.takeIf { it.account == ui.account }, coverUrl = { clients[ui.account]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.account.orEmpty(), it) }, onDownload = { player.downloadFromServer(ui.account.orEmpty(), it) })
             } else {
                 key(ui.kind, ui.account) { SignInForm(ui, servers, onForget = ui.account?.takeIf { library.isEmpty() && it !in clients }?.let { { servers.forget(it) } }, onSignedIn = { player.syncWithServers() }) }
             }
@@ -309,7 +309,7 @@ private fun CodeCard(kind: ServerKind, code: String, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun Browser(ui: ServerUi, servers: ServerViewModel, playing: Book?, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
+private fun Browser(ui: ServerUi, servers: ServerViewModel, kept: SaveableStateHolder, playing: Book?, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
     if (ui.group == null) Finder(ui, servers)
     ui.error?.let {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -318,9 +318,17 @@ private fun Browser(ui: ServerUi, servers: ServerViewModel, playing: Book?, cove
             TextButton(onClick = servers::retry) { Text("Try again") }
         }
     }
+    // A list that's started over begins at the top, also when that happened while another screen showed.
+    val listing = ui.listing
+    kept.SaveableStateProvider(listing) { Books(ui, servers, playing, coverUrl, library, onPlay, onDownload) }
+    DisposableEffect(listing) { onDispose { if (servers.ui.value.listing != listing) kept.removeState(listing) } }
+}
+
+@Composable
+private fun Books(ui: ServerUi, servers: ServerViewModel, playing: Book?, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
     // Coming back from an author, the list is where it was.
-    val groupsAt = rememberSaveable(ui.account, ui.libraryId, ui.by, saver = LazyListState.Saver) { LazyListState() }
-    val booksAt = rememberSaveable(ui.account, ui.libraryId, ui.by, ui.group?.id, saver = LazyListState.Saver) { LazyListState() }
+    val groupsAt = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val booksAt = rememberSaveable(ui.group?.id, saver = LazyListState.Saver) { LazyListState() }
     // A series is usually opened for what comes after the book that's playing.
     LaunchedEffect(ui.group?.id, ui.items.isNotEmpty()) {
         val at = if (ui.by == ServerGrouping.SERIES && ui.group != null) ui.items.indexOfFirst { it.id == playing?.remoteItem } else -1

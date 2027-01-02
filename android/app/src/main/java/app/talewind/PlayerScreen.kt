@@ -136,12 +136,12 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState, onSeries: (Bo
             if (maxWidth > maxHeight) {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
                     Artwork(vm, ui, video, Modifier.weight(1f).fillMaxHeight())
-                    Column(Modifier.weight(1.2f).verticalScroll(rememberScrollState())) { Details(vm, ui, prefs, onSeries, onPanel = { panel = it }) }
+                    Column(Modifier.weight(1.2f).verticalScroll(rememberScrollState())) { Details(vm, ui, prefs, wide = true, onSeries, onPanel = { panel = it }) }
                 }
             } else {
                 Column {
                     Artwork(vm, ui, video, Modifier.weight(1f).fillMaxWidth())
-                    Details(vm, ui, prefs, onSeries, onPanel = { panel = it })
+                    Details(vm, ui, prefs, wide = false, onSeries, onPanel = { panel = it })
                 }
             }
         }
@@ -179,7 +179,7 @@ private fun Artwork(vm: PlayerViewModel, ui: PlayerUi, video: Float?, modifier: 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onSeries: (Book, ServerSeries) -> Unit, onPanel: (Panel) -> Unit) {
+private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, wide: Boolean, onSeries: (Book, ServerSeries) -> Unit, onPanel: (Panel) -> Unit) {
     val book = ui.book ?: return
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         ui.chapter?.let {
@@ -187,13 +187,8 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onSeries: (
         }
         Text(book.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         book.author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        // A book can be in several, but there's no room for more.
-        seriesOf(book).take(2).forEach { s ->
-            TextButton(onClick = { onSeries(book, s) }) {
-                Text(listOfNotNull(s.group.name, s.number?.let { "book $it" }).joinToString(", "), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Show the series", Modifier.size(18.dp))
-            }
-        }
+        // In a low window the play button comes first.
+        if (!wide) SeriesButtons(book, onSeries)
         SyncStatus(vm, book)
         DownloadStatus(book)
         Timeline(vm, ui, prefs)
@@ -209,6 +204,7 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onSeries: (
                 Icon(Icons.Default.SkipNext, "Next chapter", Modifier.size(32.dp))
             }
         }
+        if (wide) SeriesButtons(book, onSeries)
         // Wraps, as large text doesn't fit beside each other on a small phone.
         FlowRow(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(onClick = { onPanel(Panel.Speed) }) { Text(speedText(ui.speed), Modifier.semantics { contentDescription = "Speed, ${speedText(ui.speed)}" }) }
@@ -224,6 +220,15 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onSeries: (
                 Text("Chapters", Modifier.padding(start = 6.dp), softWrap = false)
             }
         }
+    }
+}
+
+/** Leads to the series of the book. It can be in several, but there's no room for more than two. */
+@Composable
+private fun SeriesButtons(book: Book, onSeries: (Book, ServerSeries) -> Unit) = seriesOf(book).take(2).forEach { s ->
+    TextButton(onClick = { onSeries(book, s) }) {
+        Text(listOfNotNull(s.group.name, s.number?.let { "book $it" }).joinToString(", "), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Show the series", Modifier.size(18.dp))
     }
 }
 

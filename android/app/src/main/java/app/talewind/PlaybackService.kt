@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.KeyEvent
@@ -316,7 +317,10 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
         if (startNotice.stays(startInForegroundRequired, player.playbackState == Player.STATE_IDLE)) return
-        super.onUpdateNotification(session, startInForegroundRequired || awaitingShake)
+        // Between two books the player is at its end. Out of the foreground, with the screen off, Android wouldn't
+        // let the service back in for the next one. What's asked for here can also be a moment behind the player.
+        val between = player.playWhenReady && goingOn?.isActive == true
+        super.onUpdateNotification(session, startInForegroundRequired || awaitingShake || between || isGoing)
     }
 
     /** Skip buttons, showing the person's own intervals. */
@@ -561,11 +565,18 @@ class PlaybackService : MediaLibraryService() {
         player.clearMediaItems()
     }
 
+    /** Getting the next book ready, after one that ended. */
+    private var goingOn: Job? = null
+
     private fun playNext() {
         val finished = player.currentMediaItem?.bookId ?: return
         val book = library.book(finished) ?: return player.pause()
         val prefs = settings.now
-        scope.launch {
+        // The player keeps the phone awake only while there's sound.
+        val awake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "talewind:next")
+        awake.setReferenceCounted(false)
+        awake.acquire(NEXT_WITHIN_MS)
+        goingOn = scope.launch {
             val next = (if (prefs.autoplaySeries) nextInSeries(book, prefs.autoplayFinished) else null)
                 ?: if (prefs.autoplay) library.nextBook(finished, prefs.sortIn(book.folderId), prefs.autoplayFinished) else null
             val loaded = try {
@@ -581,7 +592,7 @@ class PlaybackService : MediaLibraryService() {
             if (!waiting) return@launch
             if (loaded == null) player.pause() else player.open(loaded)
             talewind.libraryChanged()
-        }
+        }.also { it.invokeOnCompletion { awake.release() } }
     }
 
     /** While the book plays, so that the next one is known at its end, even if the server is away by then. */
@@ -768,6 +779,7 @@ class PlaybackService : MediaLibraryService() {
 
         // After this, a next book that is on the phone plays without asking the server.
         const val SERIES_WAIT_MS = 2_000L
+        const val NEXT_WITHIN_MS = 120_000L
         const val SEND_MOVE_AFTER_MS = 1_500L
         const val STALE_AFTER_MS = 30_000L
         const val BOOST_MILLIBELS = 600 // Twice the volume.

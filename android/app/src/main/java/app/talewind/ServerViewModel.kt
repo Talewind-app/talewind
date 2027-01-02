@@ -66,6 +66,8 @@ data class ServerUi(
     val by: ServerGrouping? = null,
     /** While listing only the books that aren't started. */
     val unread: Boolean = false,
+    /** Another number each time the list starts over. */
+    val listing: Long = 0,
     val groups: List<ServerGroup> = emptyList(),
     val moreGroups: Boolean = false,
     /** The author or series that's open. */
@@ -332,7 +334,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         nextGroups = 0u
         _ui.update {
             it.copy(
-                libraryId = libraryId, by = by, unread = unread, groups = emptyList(), moreGroups = false, group = null,
+                libraryId = libraryId, by = by, unread = unread, listing = System.nanoTime(), groups = emptyList(), moreGroups = false, group = null,
                 items = emptyList(), hasMore = false, query = "", results = null,
             )
         }
