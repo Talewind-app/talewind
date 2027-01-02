@@ -210,6 +210,15 @@ pub struct ServerItem {
     pub duration_secs: f64,
     /// The book's number in the series being listed, as the server writes it ("2", "1.5").
     pub series_number: Option<String>,
+    /// The series it's in, with its number in each, as in "Dune #1, Classics". Only Audiobookshelf says.
+    pub series: Option<String>,
+}
+
+/// Books that a server suggests, such as the next ones in series the person has started.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerShelf {
+    pub name: String,
+    pub items: Vec<ServerItem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
@@ -225,6 +234,15 @@ pub struct ServerGroup {
     pub name: String,
     /// Unknown when the server's lists don't say.
     pub books: Option<u32>,
+}
+
+/// A series that a book is in.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ServerSeries {
+    pub library_id: String,
+    pub group: ServerGroup,
+    /// The book's number in it, as the server writes it.
+    pub number: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -629,6 +647,43 @@ impl ServerClient {
             ServerKind::Audiobookshelf => audiobookshelf::items(self, &library_id, page, limit),
             ServerKind::Jellyfin => jellyfin::items(self, &library_id, page, limit),
             ServerKind::Plex => plex::items(self, &library_id, page, limit),
+        }
+    }
+
+    /// Whether this kind of server can list only the books that the person hasn't started.
+    pub fn has_unread(&self) -> bool {
+        self.kind == ServerKind::Audiobookshelf
+    }
+
+    /// One page of the books in a library that the person hasn't started, by title. Pages count from 0.
+    pub fn unread(&self, library_id: String, page: u32, limit: u32) -> Result<ServerPage> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::unread(self, &library_id, page, limit),
+            ServerKind::Jellyfin | ServerKind::Plex => Ok(ServerPage { items: Vec::new(), has_more: false }),
+        }
+    }
+
+    /// The ids of the books the person has finished, in any library; empty where that isn't known.
+    pub fn finished(&self) -> Result<Vec<String>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::finished(self),
+            ServerKind::Jellyfin | ServerKind::Plex => Ok(Vec::new()),
+        }
+    }
+
+    /// What the server suggests from a library, without the books that `in_progress` has.
+    pub fn shelves(&self, library_id: String) -> Result<Vec<ServerShelf>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::shelves(self, &library_id),
+            ServerKind::Jellyfin | ServerKind::Plex => Ok(Vec::new()),
+        }
+    }
+
+    /// The series that a book is in.
+    pub fn series_of(&self, item_id: String) -> Result<Vec<ServerSeries>> {
+        match self.kind {
+            ServerKind::Audiobookshelf => audiobookshelf::series_of(self, &item_id),
+            ServerKind::Jellyfin | ServerKind::Plex => Ok(Vec::new()),
         }
     }
 

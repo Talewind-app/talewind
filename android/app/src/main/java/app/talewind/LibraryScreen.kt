@@ -71,7 +71,10 @@ fun LibraryScreen(
     library: LibraryViewModel,
     player: PlayerViewModel,
     snackbar: SnackbarHostState,
+    title: String,
+    onBack: () -> Unit,
     onGo: (Place) -> Unit,
+    onConnect: () -> Unit,
 ) {
     val ui by library.ui.collectAsState()
     val playing by player.ui.collectAsState()
@@ -85,7 +88,7 @@ fun LibraryScreen(
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) library.importFiles(it) }
     val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(library::linkFolder) }
     PickAfterSignIn(tree::launch)
-    BackHandler(enabled = ui.selecting || ui.query != null || ui.folder != null, onBack = library::back)
+    BackHandler(onBack = if (ui.selecting || ui.query != null || ui.folder != null) library::back else onBack)
 
     Scaffold(
         topBar = {
@@ -93,7 +96,7 @@ fun LibraryScreen(
                 ui.selecting -> SelectionBar(ui, library, onAsk = { ask = it })
                 ui.query != null -> SearchBar(ui.query.orEmpty(), library)
                 else -> TopAppBar(
-                    title = { Text(ui.folder?.name ?: "Library", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = { Text(ui.folder?.name ?: title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     navigationIcon = {
                         if (ui.folder != null) IconButton(onClick = library::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                     },
@@ -114,7 +117,7 @@ fun LibraryScreen(
                         MenuItem("Add files", Icons.Default.AudioFile) { open = false; files.launch(Importer.PICKABLE) }
                         MenuItem("Add a folder", Icons.Default.DriveFolderUpload) { open = false; tree.launch(null) }
                         MenuItem("Add a cloud folder", Icons.Default.CloudDownload) { open = false; askCloud = true }
-                        MenuItem("Connect to a server", Icons.Default.Cloud) { open = false; onGo(Place.Servers) }
+                        MenuItem("Connect to a server", Icons.Default.Cloud) { open = false; onConnect() }
                         MenuItem("New library folder", Icons.Default.CreateNewFolder) { open = false; ask = Ask.NewFolder }
                         if (!hasPodcasts) MenuItem("Podcasts", Icons.Default.Podcasts) { open = false; onGo(Place.Podcasts) }
                         if (!hasMusic) MenuItem("Music", Icons.Default.MusicNote) { open = false; onGo(Place.Music) }
@@ -481,7 +484,8 @@ private fun FolderItem(f: Folder, playing: String?, grid: Boolean, selected: Boo
 @Composable
 private fun BookItem(b: Book, playing: Boolean, grid: Boolean, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, handle: Handle?) {
     val left = if (b.finished) "Finished" else if (b.positionSecs >= 1) "${duration(b.durationSecs - b.positionSecs)} left" else duration(b.durationSecs)
-    LibraryItem(b.title, listOfNotNull("In the player".takeIf { playing }, b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b), downloadText(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick, handle) { m -> Cover(b, m) }
+    val series = LocalContext.current.talewind.servers.seriesNames.collectAsState().value[b.uri]
+    LibraryItem(b.title, listOfNotNull("In the player".takeIf { playing }, series, b.author, left.takeIf { b.finished || b.durationSecs > 0 }, sourceAndSync(b), downloadText(b)).joinToString(" · "), progress(b), b.finished, grid, selected, onClick, onLongClick, handle) { m -> Numbered(numberIn(series)) { Cover(b, m) } }
 }
 
 @OptIn(ExperimentalFoundationApi::class)

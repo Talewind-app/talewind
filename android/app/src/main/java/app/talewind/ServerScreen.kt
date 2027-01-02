@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Edit
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import uniffi.talewind_core.Book
 import uniffi.talewind_core.ServerGroup
 import uniffi.talewind_core.ServerGrouping
 import uniffi.talewind_core.ServerItem
@@ -67,7 +69,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
     val library = remember(changes, ui.account) { app.library.books().filter { it.account != null && it.account == ui.account }.associate { it.remoteItem to it.id } }
     var confirmSignOut by remember { mutableStateOf(false) }
     val group = ui.group
-    val back = if (group != null) servers::closeGroup else if (!ui.listed && connections.isNotEmpty()) servers::showAll else onBack
+    val back = if (group != null) servers::closeGroup else if (!ui.listed && !ui.signedIn && connections.isNotEmpty()) servers::showAll else onBack
     BackHandler(onBack = back)
     LaunchedEffect(Unit) { servers.open() }
     Scaffold(
@@ -76,12 +78,13 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
                 title = { Text(group?.name ?: connections.firstOrNull { !ui.listed && it.account == ui.account }?.name ?: if (ui.listed) "Connections" else "Add a server", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = back) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, if (group == null && (ui.listed || connections.isEmpty())) "Back to library" else if (group == null) "Back to connections" else if (ui.by == ServerGrouping.SERIES) "Back to series" else "Back to authors")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, if (group == null && (ui.listed || ui.signedIn || connections.isEmpty())) "Back to home" else if (group == null) "Back to connections" else if (ui.by == ServerGrouping.SERIES) "Back to series" else "Back to authors")
                     }
                 },
                 actions = {
                     SyncButton(player)
                     if (ui.signedIn) {
+                        IconButton(onClick = servers::showAll) { Icon(Icons.Default.Cloud, "All connections") }
                         IconButton(onClick = servers::editConnection) { Icon(Icons.Default.Edit, "Connection settings") }
                         IconButton(onClick = { confirmSignOut = true }) { Icon(Icons.AutoMirrored.Filled.Logout, "Sign out") }
                     }
@@ -104,7 +107,7 @@ fun ServerScreen(servers: ServerViewModel, player: PlayerViewModel, snackbar: Sn
                 }
             }
             if (ui.signedIn) {
-                Browser(ui, servers, coverUrl = { clients[ui.account]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.account.orEmpty(), it) }, onDownload = { player.downloadFromServer(ui.account.orEmpty(), it) })
+                Browser(ui, servers, playing.book?.takeIf { it.account == ui.account }, coverUrl = { clients[ui.account]?.coverUrl(it) }, library = library, onPlay = { player.playFromServer(ui.account.orEmpty(), it) }, onDownload = { player.downloadFromServer(ui.account.orEmpty(), it) })
             } else {
                 key(ui.kind, ui.account) { SignInForm(ui, servers, onForget = ui.account?.takeIf { library.isEmpty() && it !in clients }?.let { { servers.forget(it) } }, onSignedIn = { player.syncWithServers() }) }
             }
@@ -304,7 +307,7 @@ private fun CodeCard(kind: ServerKind, code: String, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
+private fun Browser(ui: ServerUi, servers: ServerViewModel, playing: Book?, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
     if (ui.group == null) Finder(ui, servers)
     ui.error?.let {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -316,25 +319,37 @@ private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -
     // Coming back from an author, the list is where it was.
     val groupsAt = rememberSaveable(ui.account, ui.libraryId, ui.by, saver = LazyListState.Saver) { LazyListState() }
     val booksAt = rememberSaveable(ui.account, ui.libraryId, ui.by, ui.group?.id, saver = LazyListState.Saver) { LazyListState() }
+    // A series is usually opened for what comes after the book that's playing.
+    LaunchedEffect(ui.group?.id, ui.items.isNotEmpty()) {
+        val at = if (ui.by == ServerGrouping.SERIES && ui.group != null) ui.items.indexOfFirst { it.id == playing?.remoteItem } else -1
+        if (at > 1 && booksAt.firstVisibleItemIndex == 0) booksAt.scrollToItem(at - 1)
+    }
+    val listening = seriesOf(playing).filter { it.libraryId == ui.libraryId }
+    val marks = Marks(ui.finished, playing?.remoteItem)
     val results = ui.results
     val listsGroups = results == null && ui.listsGroups
     LazyColumn(Modifier.fillMaxSize(), state = if (listsGroups) groupsAt else booksAt) {
         if (results != null) {
             if (results.isEmpty()) item { Text("No books found", Modifier.padding(16.dp)) }
-            books("result", results, coverUrl, library, onPlay, onDownload)
+            books("result", results, marks, coverUrl, library, onPlay, onDownload)
             return@LazyColumn
         }
         val more = if (listsGroups) ui.moreGroups else ui.hasMore
         val count = if (listsGroups) ui.groups.size else ui.items.size
         if (listsGroups) {
-            groups(ui.groups, servers::openGroup)
+            if (ui.by == ServerGrouping.SERIES && listening.isNotEmpty()) {
+                item(key = "listening") { SectionTitle("You're listening to") }
+                groups("now", listening.map { it.group }, servers::openGroup)
+                item(key = "every") { SectionTitle("All series") }
+            }
+            groups("group", ui.groups, servers::openGroup)
         } else {
-            if (ui.by == null && ui.inProgress.isNotEmpty()) {
+            if (ui.by == null && !ui.unread && ui.inProgress.isNotEmpty()) {
                 item { SectionTitle("Continue listening") }
-                books("started", ui.inProgress, coverUrl, library, onPlay, onDownload)
+                books("started", ui.inProgress, marks, coverUrl, library, onPlay, onDownload)
                 item { SectionTitle("All books") }
             }
-            books("all", ui.items, coverUrl, library, onPlay, onDownload)
+            books("all", ui.items, marks, coverUrl, library, onPlay, onDownload)
         }
         // After an error, wait for "Try again" instead of asking over and over.
         if (more && ui.error == null) {
@@ -343,8 +358,8 @@ private fun Browser(ui: ServerUi, servers: ServerViewModel, coverUrl: (String) -
                 LaunchedEffect(ui.busy) { servers.loadMore() }
                 Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }
-        } else if (ui.by != null && count == 0 && !ui.busy && ui.error == null) {
-            item { Text(if (!listsGroups) "No audiobooks here" else if (ui.by == ServerGrouping.SERIES) "No series in this library" else "No authors in this library", Modifier.padding(16.dp)) }
+        } else if ((ui.by != null || ui.unread) && count == 0 && !ui.busy && ui.error == null) {
+            item { Text(if (ui.unread) "You've started every book in this library" else if (!listsGroups) "No audiobooks here" else if (ui.by == ServerGrouping.SERIES) "No series in this library" else "No authors in this library", Modifier.padding(16.dp)) }
         }
     }
 }
@@ -365,7 +380,7 @@ private fun Finder(ui: ServerUi, servers: ServerViewModel) {
     OutlinedTextField(
         value = ui.query,
         onValueChange = servers::search,
-        placeholder = { Text("Search this library") },
+        placeholder = { Text("Search for a book or author") },
         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
         trailingIcon = {
             if (ui.query.isNotEmpty()) IconButton(onClick = { servers.search("") }) { Icon(Icons.Default.Close, "Clear search") }
@@ -374,16 +389,19 @@ private fun Finder(ui: ServerUi, servers: ServerViewModel) {
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     )
-    if (ui.libraryId != null) Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val choices = listOfNotNull(null to "Books", ServerGrouping.AUTHOR to "Authors", (ServerGrouping.SERIES to "Series").takeIf { ui.hasSeries })
-        choices.forEach { (by, label) ->
-            FilterChip(selected = by == ui.by && ui.results == null, onClick = { servers.listBy(by) }, label = { Text(label) })
+    // The series have their own place in the bar.
+    if (ui.libraryId != null && ui.by != ServerGrouping.SERIES) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val choice = @Composable { label: String, by: ServerGrouping?, unread: Boolean ->
+            FilterChip(selected = by == ui.by && unread == ui.unread && ui.results == null, onClick = { servers.listBy(by, unread) }, label = { Text(label) })
         }
+        choice("Books", null, false)
+        if (ui.hasUnread) choice("Unread", null, true)
+        choice("Authors", ServerGrouping.AUTHOR, false)
     }
 }
 
-private fun LazyListScope.groups(groups: List<ServerGroup>, onOpen: (ServerGroup) -> Unit) {
-    items(groups, key = { "group:${it.id}" }) { g ->
+private fun LazyListScope.groups(section: String, groups: List<ServerGroup>, onOpen: (ServerGroup) -> Unit) {
+    items(groups, key = { "$section:${it.id}" }) { g ->
         ListItem(
             modifier = Modifier.clickable(onClickLabel = "Show books") { onOpen(g) },
             headlineContent = { Text(g.name) },
@@ -401,21 +419,26 @@ private fun SectionTitle(text: String) {
     )
 }
 
-private fun LazyListScope.books(section: String, books: List<ServerItem>, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
+/** What the lists say about single books. */
+private class Marks(val finished: Set<String>, val playing: String?)
+
+private fun LazyListScope.books(section: String, books: List<ServerItem>, marks: Marks, coverUrl: (String) -> String?, library: Map<String?, Long>, onPlay: (ServerItem) -> Unit, onDownload: (ServerItem) -> Unit) {
     items(books, key = { "$section:${it.id}" }) { b ->
         ListItem(
             modifier = Modifier.clickable(onClickLabel = "Play") { onPlay(b) },
             leadingContent = {
-                AsyncImage(
-                    model = coverUrl(b.id),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)),
-                )
+                Numbered(b.seriesNumber ?: numberIn(b.series)) {
+                    AsyncImage(
+                        model = coverUrl(b.id),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)),
+                    )
+                }
             },
             headlineContent = { Text(b.title) },
             trailingContent = { DownloadButton(b.title, library[b.id]) { onDownload(b) } },
-            supportingContent = { Text(listOfNotNull(b.seriesNumber?.let { "Book $it" }, b.author, b.durationSecs.takeIf { it > 0 }?.let(::hours)).joinToString(" · ")) },
+            supportingContent = { Text(listOfNotNull(if (b.id == marks.playing) "In the player" else if (b.id in marks.finished) "Finished" else null, b.seriesNumber?.let { "Book $it" } ?: b.series, b.author, b.durationSecs.takeIf { it > 0 }?.let(::hours)).joinToString(" · ")) },
         )
     }
 }

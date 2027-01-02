@@ -26,7 +26,9 @@ import uniffi.talewind_core.ServerHeader
 import uniffi.talewind_core.ServerItem
 import uniffi.talewind_core.ServerKind
 import uniffi.talewind_core.ServerLibrary
+import uniffi.talewind_core.ServerSeries
 import uniffi.talewind_core.ServerSession
+import uniffi.talewind_core.ServerShelf
 import uniffi.talewind_core.browserSignIn
 import uniffi.talewind_core.finishBrowserSignIn
 import uniffi.talewind_core.serverAccountKind
@@ -59,13 +61,18 @@ data class ServerUi(
     val libraries: List<ServerLibrary> = emptyList(),
     val libraryId: String? = null,
     val hasSeries: Boolean = false,
+    val hasUnread: Boolean = false,
     /** Null while listing all the books. */
     val by: ServerGrouping? = null,
+    /** While listing only the books that aren't started. */
+    val unread: Boolean = false,
     val groups: List<ServerGroup> = emptyList(),
     val moreGroups: Boolean = false,
     /** The author or series that's open. */
     val group: ServerGroup? = null,
     val inProgress: List<ServerItem> = emptyList(),
+    /** The ids of the books that are finished. */
+    val finished: Set<String> = emptySet(),
     /** All the books, or those of the open author or series. */
     val items: List<ServerItem> = emptyList(),
     val hasMore: Boolean = false,
@@ -75,6 +82,9 @@ data class ServerUi(
 ) {
     val listsGroups get() = by != null && group == null
 }
+
+/** `started` has the books in progress by account, and `suggested` what the server with `account` suggests. */
+data class HomeShelves(val started: Map<String, List<ServerItem>> = emptyMap(), val account: String? = null, val suggested: List<ServerShelf> = emptyList())
 
 /** Signing in to a server and browsing its libraries. */
 class ServerViewModel(app: Application) : AndroidViewModel(app) {
@@ -97,7 +107,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         val kind = s?.kind ?: serverAccountKind(account) ?: return start()
         // After signing out or a restore, what's still known saves some typing.
         if (s == null) return servers.hints()[account].let { ServerUi(kind, account, addresses = it?.addresses.orEmpty(), username = it?.username.orEmpty()) }
-        return ServerUi(kind, account, false, client != null, s.serverUrl, s.addresses, s.username, s.headers, hasSeries = client?.hasSeries() == true)
+        return ServerUi(kind, account, false, client != null, s.serverUrl, s.addresses, s.username, s.headers, hasSeries = client?.hasSeries() == true, hasUnread = client?.hasUnread() == true)
     }
 
     private fun go(to: ServerUi) {
@@ -109,7 +119,70 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun showAll() = go(start())
 
-    fun show(account: String) = go(uiFor(account))
+    fun show(account: String) {
+        servers.opened(account)
+        go(uiFor(account))
+    }
+
+    /**
+     * From the bar: the books or the series of the server used last, where they were left. With `top`,
+     * because that's what shows already, it goes back to the start of them.
+     */
+    fun browse(series: Boolean, top: Boolean) {
+        val by = if (series) ServerGrouping.SERIES else null
+        val ui = _ui.value
+        if (ui.listed || !ui.signedIn) {
+            val account = servers.last ?: return showAll()
+            servers.opened(account)
+            go(uiFor(account).copy(by = by))
+        } else if (top || series != (ui.by == ServerGrouping.SERIES)) {
+            listBy(by)
+        }
+    }
+
+    private val _home = MutableStateFlow(HomeShelves())
+    /** What the servers have for the home screen. What was there stays until there's something newer. */
+    val home: StateFlow<HomeShelves> = _home
+    private var loadingHome: Job? = null
+
+    /** Quietly: the home screen has the phone's own books too, and is there without the servers. */
+    fun loadHome() {
+        if (loadingHome?.isActive == true) return
+        loadingHome = viewModelScope.launch {
+            val clients = servers.clients.value
+            _home.update { h -> h.copy(started = h.started.filterKeys { it in clients }, suggested = h.suggested.takeIf { h.account in clients }.orEmpty()) }
+            clients.forEach { (account, client) ->
+                launch {
+                    val started = quietly { client.inProgress() } ?: return@launch
+                    servers.noteSeries(account, started)
+                    _home.update { it.copy(started = it.started + (account to started)) }
+                }
+            }
+            val account = servers.last ?: return@launch
+            val client = clients[account] ?: return@launch
+            val library = _ui.value.takeIf { it.account == account }?.libraryId ?: quietly { client.libraries() }?.firstOrNull()?.id ?: return@launch
+            val shelves = quietly { client.shelves(library) } ?: return@launch
+            _home.update { it.copy(account = account, suggested = shelves) }
+        }
+    }
+
+    private suspend fun <T> quietly(ask: () -> T): T? = withContext(Dispatchers.IO) { try { ask() } catch (e: ServerException) { null } }
+
+    /** Shows the books of a series, as of the book in the player. */
+    fun openSeries(account: String, series: ServerSeries) {
+        loading?.cancel()
+        searching?.cancel()
+        servers.opened(account)
+        _ui.update { if (it.account == account && it.signedIn) it.copy(listed = false, editing = false) else uiFor(account) }
+        if (!_ui.value.signedIn) return
+        startOver(series.libraryId, ServerGrouping.SERIES)
+        _ui.update { it.copy(group = series.group) }
+        run {
+            loadPage()
+            if (_ui.value.libraries.isEmpty()) call { it.libraries() }.let { all -> _ui.update { it.copy(libraries = all) } }
+            loadInProgress()
+        }
+    }
 
     /** Shows the form for another server. */
     fun add(kind: ServerKind) = go(ServerUi(kind))
@@ -171,6 +244,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun finish(session: ServerSession, onSignedIn: () -> Unit) {
         val account = withContext(Dispatchers.IO) { servers.signedIn(session) }
+        servers.opened(account)
         _ui.value = uiFor(account).copy(busy = true)
         onSignedIn()
         loadLibraries()
@@ -238,23 +312,23 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.signedIn && !_ui.value.busy) run { if (_ui.value.libraries.isEmpty()) loadLibraries() else loadInProgress() }
     }
 
-    fun select(libraryId: String) = list(libraryId, _ui.value.by)
+    fun select(libraryId: String) = list(libraryId, _ui.value.by, _ui.value.unread)
 
-    /** Lists authors, series or, with null, all the books. */
-    fun listBy(by: ServerGrouping?) = list(_ui.value.libraryId, by)
+    /** Lists authors, series or, with null, the books: all of them or only the unread ones. */
+    fun listBy(by: ServerGrouping?, unread: Boolean = false) = list(_ui.value.libraryId, by, unread)
 
-    private fun list(libraryId: String?, by: ServerGrouping?) {
+    private fun list(libraryId: String?, by: ServerGrouping?, unread: Boolean) {
         searching?.cancel()
-        startOver(libraryId, by)
+        startOver(libraryId, by, unread)
         run { loadPage() }
     }
 
-    private fun startOver(libraryId: String?, by: ServerGrouping?) {
+    private fun startOver(libraryId: String?, by: ServerGrouping?, unread: Boolean = false) {
         nextPage = 0u
         nextGroups = 0u
         _ui.update {
             it.copy(
-                libraryId = libraryId, by = by, groups = emptyList(), moreGroups = false, group = null,
+                libraryId = libraryId, by = by, unread = unread, groups = emptyList(), moreGroups = false, group = null,
                 items = emptyList(), hasMore = false, query = "", results = null,
             )
         }
@@ -267,11 +341,12 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
         run { loadPage() }
     }
 
-    /** Back to the list of authors or series, which is still there. */
+    /** Back to the list of authors or series, which is still there unless the series was opened from the player. */
     fun closeGroup() {
         loading?.cancel()
         nextPage = 0u
         _ui.update { it.copy(group = null, items = emptyList(), hasMore = false, error = null, blockedByCloudflare = false) }
+        if (_ui.value.groups.isEmpty()) run { loadPage() }
     }
 
     fun loadMore() {
@@ -306,7 +381,7 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun loadLibraries() {
         val libraries = call { it.libraries() }
         val chosen = libraries.firstOrNull()?.id
-        startOver(chosen, by = null)
+        startOver(chosen, _ui.value.by, _ui.value.unread)
         _ui.update { it.copy(libraries = libraries, error = if (chosen == null) "There's no audiobook library on this server." else null) }
         loadInProgress()
         if (chosen != null) loadPage()
@@ -314,12 +389,15 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun loadInProgress() {
         val started = call { it.inProgress() }
-        _ui.update { it.copy(inProgress = started) }
+        _ui.value.account?.let { servers.noteSeries(it, started) }
+        val finished = call { it.finished() }.toSet()
+        _ui.update { it.copy(inProgress = started, finished = finished) }
     }
 
     /** The next page of what's listed now. */
     private suspend fun loadPage() {
         val (libraryId, by, group) = _ui.value.run { Triple(libraryId ?: return, by, group) }
+        val unread = _ui.value.unread
         if (by != null && group == null) {
             val page = call { it.groups(libraryId, by, nextGroups, PAGE_SIZE) }
             nextGroups++
@@ -327,7 +405,9 @@ class ServerViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val page = call {
-            if (by != null && group != null) it.groupItems(libraryId, by, group.id, nextPage, PAGE_SIZE) else it.items(libraryId, nextPage, PAGE_SIZE)
+            if (by != null && group != null) it.groupItems(libraryId, by, group.id, nextPage, PAGE_SIZE)
+            else if (unread) it.unread(libraryId, nextPage, PAGE_SIZE)
+            else it.items(libraryId, nextPage, PAGE_SIZE)
         }
         nextPage++
         _ui.update { it.copy(items = (it.items + page.items).distinctBy(ServerItem::id), hasMore = page.hasMore) }

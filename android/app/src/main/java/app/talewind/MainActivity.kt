@@ -15,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import uniffi.talewind_core.ServerGrouping
 
 class MainActivity : ComponentActivity() {
     private val vm: PlayerViewModel by viewModels()
@@ -82,12 +83,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { Library, Server, Settings, Stats, Storage, Report, Podcasts, Music }
+private enum class Screen { Home, Library, Server, Settings, Stats, Storage, Report, Podcasts, Music }
 
 @Composable
 fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: ServerViewModel) {
     val snackbar = remember { SnackbarHostState() }
-    var screen by rememberSaveable { mutableStateOf(Screen.Library) }
+    var screen by rememberSaveable { mutableStateOf(Screen.Home) }
     val showPlayer by vm.showPlayer.collectAsState()
     val app = LocalContext.current.talewind
     if (inSmallWindow(vm)) {
@@ -128,24 +129,31 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
         servers.finishInBrowser(url) { vm.syncWithServers() }
     }
     OfferCrashReport { screen = Screen.Report }
-    val toLibrary = { screen = Screen.Library }
+    val toHome = { screen = Screen.Home }
     RingingAlarm()
+    val server by servers.ui.collectAsState()
     val here = when (screen) {
-        Screen.Library -> Place.Library
+        Screen.Home -> Place.Home
+        Screen.Library -> Place.Phone
         Screen.Podcasts -> Place.Podcasts
         Screen.Music -> Place.Music
-        Screen.Server -> Place.Servers
+        // Not for the list of connections or a sign-in form.
+        Screen.Server -> if (server.listed || !server.signedIn) null else if (server.by == ServerGrouping.SERIES) Place.Series else Place.Library
         Screen.Settings, Screen.Stats, Screen.Storage, Screen.Report -> Place.Settings
     }
+    val (bar, left) = places(server.account.takeIf { server.signedIn }, here)
+    val connect = { servers.showAll(); screen = Screen.Server }
     val go = { place: Place ->
-        // Once more on Library goes to the top of it, out of any folder or search.
-        if (place == Place.Library && screen == Screen.Library && !showPlayer) library.openFolder(null)
+        // Once more on the same place goes to the top of it, out of any folder, series or search.
+        val again = place == here && !showPlayer
         vm.showPlayer.value = false
         screen = when (place) {
-            Place.Library -> Screen.Library
+            Place.Home -> Screen.Home
+            Place.Library -> Screen.Server.also { servers.browse(series = false, top = again) }
+            Place.Series -> Screen.Server.also { servers.browse(series = true, top = again) }
+            Place.Phone -> Screen.Library.also { if (again) library.openFolder(null) }
             Place.Podcasts -> Screen.Podcasts
             Place.Music -> Screen.Music.also { app.music.findPhoneSongs() }
-            Place.Servers -> Screen.Server.also { servers.showAll() }
             Place.Settings -> Screen.Settings
         }
     }
@@ -154,19 +162,24 @@ fun TalewindRoot(vm: PlayerViewModel, library: LibraryViewModel, servers: Server
     val video by remember { vm.ui.map { it.videoAspect != null }.distinctUntilChanged() }.collectAsState(false)
     // Not where the page needs the whole screen, or over a report, which a stray tap would throw away.
     val showPlaces = pdf == null && ebook == null && screen != Screen.Report && !(showPlayer && fullScreen && video && prefs.showVideo)
-    WithPlaces(showPlaces, here.takeIf { !showPlayer }, go) {
+    WithPlaces(showPlaces, bar, here.takeIf { !showPlayer }, go) {
         when {
             pdf != null -> pdf?.let { PdfScreen(it) }
             ebook != null -> ebook?.let { EbookScreen(it, vm) }
             screen == Screen.Report -> BugReportScreen(onBack = { screen = Screen.Settings })
-            showPlayer -> PlayerScreen(vm, snackbar)
-            screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toLibrary)
-            screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toLibrary, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
+            showPlayer -> PlayerScreen(vm, snackbar, onSeries = { book, series ->
+                servers.openSeries(book.account.orEmpty(), series)
+                vm.showPlayer.value = false
+                screen = Screen.Server
+            })
+            screen == Screen.Server -> ServerScreen(servers, vm, snackbar, onBack = toHome)
+            screen == Screen.Settings -> SettingsScreen(vm, snackbar, onBack = toHome, onOpenStats = { screen = Screen.Stats }, onOpenStorage = { screen = Screen.Storage }, onReport = { screen = Screen.Report })
             screen == Screen.Storage -> StorageScreen(onBack = { screen = Screen.Settings })
             screen == Screen.Stats -> StatsScreen(onBack = { screen = Screen.Settings })
-            screen == Screen.Podcasts -> PodcastsScreen(vm, snackbar, onBack = toLibrary)
-            screen == Screen.Music -> MusicScreen(snackbar, onBack = toLibrary)
-            else -> LibraryScreen(library, vm, snackbar, onGo = go)
+            screen == Screen.Podcasts -> PodcastsScreen(vm, snackbar, onBack = toHome)
+            screen == Screen.Music -> MusicScreen(snackbar, onBack = toHome)
+            screen == Screen.Library -> LibraryScreen(library, vm, snackbar, title = if (Place.Library in bar) Place.Phone.title else "Library", onBack = toHome, onGo = go, onConnect = connect)
+            else -> HomeScreen(vm, servers, snackbar, left, onGo = go, onConnect = connect)
         }
     }
 }

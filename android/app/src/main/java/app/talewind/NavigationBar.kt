@@ -14,13 +14,41 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 
-/** The places in the bar that's on nearly every screen, the player included. */
+/**
+ * The places in the bar that's on nearly every screen, the player included. Library and Series are those
+ * of the server used last. `Phone` has what's on this phone, and is called Library while there's no server.
+ */
 enum class Place(val title: String, val icon: ImageVector) {
+    Home("Home", Icons.Default.Home),
     Library("Library", Icons.AutoMirrored.Filled.LibraryBooks),
+    Series("Series", Icons.Default.CollectionsBookmark),
+    Phone("On phone", Icons.Default.PhoneAndroid),
     Podcasts("Podcasts", Icons.Default.Podcasts),
     Music("Music", Icons.Default.MusicNote),
-    Servers("Servers", Icons.Default.Cloud),
     Settings("Settings", Icons.Default.Settings),
+}
+
+private const val MOST_PLACES = 5
+
+/** The places for the bar, and those that don't fit, for the top of the home screen. `open` is the server that's being browsed. */
+@Composable
+fun places(open: String?, here: Place?): Pair<List<Place>, List<Place>> {
+    val accounts = LocalContext.current.talewind.servers
+    val clients by accounts.clients.collectAsState()
+    val server = remember(clients, open) { clients[open ?: accounts.last] }
+    val podcasts = hasPodcasts()
+    val music = hasMusic()
+    val all = Place.entries.filter {
+        when (it) {
+            Place.Library -> server != null
+            Place.Series -> server?.hasSeries() == true
+            // Only for those who use them: this is a book player first.
+            Place.Podcasts -> podcasts || it == here
+            Place.Music -> music || it == here
+            else -> true
+        }
+    }
+    return all.take(MOST_PLACES) to all.drop(MOST_PLACES)
 }
 
 @Composable
@@ -46,17 +74,7 @@ fun hasMusic(): Boolean {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun WithPlaces(show: Boolean, here: Place?, onGo: (Place) -> Unit, content: @Composable () -> Unit) {
-    val podcasts = hasPodcasts()
-    val music = hasMusic()
-    // Podcasts and music only for those who use them: this is a book player first.
-    val places = Place.entries.filter {
-        it == here || when (it) {
-            Place.Podcasts -> podcasts
-            Place.Music -> music
-            else -> true
-        }
-    }
+fun WithPlaces(show: Boolean, places: List<Place>, here: Place?, onGo: (Place) -> Unit, content: @Composable () -> Unit) {
     val wide = LocalConfiguration.current.run { screenWidthDp > screenHeightDp }
     // The keyboard needs the room.
     val below = show && !wide && !WindowInsets.isImeVisible
@@ -69,17 +87,17 @@ fun WithPlaces(show: Boolean, here: Place?, onGo: (Place) -> Unit, content: @Com
     Row(Modifier.fillMaxSize()) {
         if (beside) NavigationRail {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                places.forEach { p -> NavigationRailItem(p == here, { onGo(p) }, { Icon(p.icon, null) }, label = { PlaceName(p) }) }
+                places.forEach { p -> NavigationRailItem(p == here, { onGo(p) }, { Icon(p.icon, null) }, label = { PlaceName(p, places) }) }
             }
         }
         Column(Modifier.weight(1f)) {
             Box(Modifier.weight(1f).consumeWindowInsets(taken)) { content() }
             if (below) NavigationBar {
-                places.forEach { p -> NavigationBarItem(p == here, { onGo(p) }, { Icon(p.icon, null) }, label = { PlaceName(p) }) }
+                places.forEach { p -> NavigationBarItem(p == here, { onGo(p) }, { Icon(p.icon, null) }, label = { PlaceName(p, places) }) }
             }
         }
     }
 }
 
 @Composable
-private fun PlaceName(place: Place) = Text(place.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun PlaceName(place: Place, among: List<Place>) = Text(if (place == Place.Phone && Place.Library !in among) Place.Library.title else place.title, maxLines = 1, overflow = TextOverflow.Ellipsis)

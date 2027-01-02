@@ -174,6 +174,17 @@ pub(super) fn items(c: &ServerClient, library: &str, page: u32, limit: u32) -> R
     listed(c, library, "sort=media.metadata.title", page, limit)
 }
 
+pub(super) fn unread(c: &ServerClient, library: &str, page: u32, limit: u32) -> Result<ServerPage> {
+    let filter = encode(&STANDARD.encode("not-started"));
+    listed(c, library, &format!("sort=media.metadata.title&filter=progress.{filter}"), page, limit)
+}
+
+pub(super) fn finished(c: &ServerClient) -> Result<Vec<String>> {
+    let v = c.get("/api/me")?;
+    let all = v["mediaProgress"].as_array().into_iter().flatten();
+    Ok(all.filter(|p| p["isFinished"] == true).filter_map(|p| text(&p["libraryItemId"])).collect())
+}
+
 pub(super) fn groups(c: &ServerClient, library: &str, by: ServerGrouping, page: u32, limit: u32) -> Result<ServerGroupPage> {
     let list = match by {
         ServerGrouping::Author => "authors",
@@ -232,6 +243,30 @@ pub(super) fn in_progress(c: &ServerClient) -> Result<Vec<ServerItem>> {
 
 fn expanded(c: &ServerClient, item: &str) -> Result<Value> {
     c.get(&format!("/api/items/{}?expanded=1", encode(item)))
+}
+
+pub(super) fn shelves(c: &ServerClient, library: &str) -> Result<Vec<ServerShelf>> {
+    let v = c.get(&format!("/api/libraries/{}/personalized?limit=15", encode(library)))?;
+    Ok(v.as_array()
+        .ok_or_else(bad)?
+        .iter()
+        // The rest are authors, whole series, and ebooks.
+        .filter(|s| s["type"] == "book" && !matches!(s["id"].as_str(), Some("continue-listening" | "continue-reading" | "read-again")))
+        .filter_map(|s| Some(ServerShelf { name: text(&s["label"])?, items: books_in(s["entities"].as_array()?.iter()) }))
+        .filter(|s| !s.items.is_empty())
+        .collect())
+}
+
+pub(super) fn series_of(c: &ServerClient, item: &str) -> Result<Vec<ServerSeries>> {
+    let v = expanded(c, item)?;
+    let Some(library_id) = text(&v["libraryId"]) else { return Ok(Vec::new()) };
+    let all = v["media"]["metadata"]["series"].as_array().into_iter().flatten();
+    Ok(all
+        .filter_map(|s| {
+            let group = ServerGroup { id: text(&s["id"])?, name: text(&s["name"])?, books: None };
+            Some(ServerSeries { library_id: library_id.clone(), group, number: text(&s["sequence"]) })
+        })
+        .collect())
 }
 
 pub(super) fn genres(c: &ServerClient, item: &str) -> Result<Vec<String>> {
@@ -331,6 +366,7 @@ fn books_in<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<ServerItem> {
                 duration_secs,
                 // Only there when listing one series.
                 series_number: text(&meta["series"]["sequence"]),
+                series: text(&meta["seriesName"]).filter(|s| !s.is_empty()),
             })
         })
         .collect()

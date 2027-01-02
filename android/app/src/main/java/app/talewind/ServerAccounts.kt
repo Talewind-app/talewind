@@ -11,14 +11,20 @@ import uniffi.talewind_core.Book
 import uniffi.talewind_core.ServerClient
 import uniffi.talewind_core.ServerException
 import uniffi.talewind_core.ServerHeader
+import uniffi.talewind_core.ServerItem
 import uniffi.talewind_core.ServerKind
+import uniffi.talewind_core.ServerSeries
 import uniffi.talewind_core.ServerSession
 import uniffi.talewind_core.ServerSessionStore
 import uniffi.talewind_core.newServerAccount
 import uniffi.talewind_core.serverAccountKind
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
+
+/** The number in "Dune #1, Classics". */
+fun numberIn(series: String?): String? = series?.let { Regex(" #([^,]+)").find(it)?.groupValues?.get(1) }
 
 val ServerKind.label: String
     get() = when (this) {
@@ -90,6 +96,40 @@ class ServerAccounts(context: Context) {
 
     /** The server a book streams from; null for local books and while signed out. */
     fun clientFor(book: Book): ServerClient? = book.account?.let(::client)
+
+    /** The server whose books were looked at last, or else any that's signed in. */
+    val last: String? get() = prefs.getString("last", null)?.takeIf { it in _clients.value } ?: _connections.value.firstOrNull { it.signedIn }?.account
+
+    fun opened(account: String) = prefs.edit().putString("last", account).apply()
+
+    private val series = ConcurrentHashMap<String, List<ServerSeries>>()
+    private val namesFile = context.getSharedPreferences("series", Context.MODE_PRIVATE)
+    private val _seriesNames = MutableStateFlow(namesFile.all.mapValues { it.value.toString() })
+
+    /** The series of books in the library by the book's address, as in "Dune #1", so that it shows without the server too. */
+    val seriesNames: StateFlow<Map<String, String>> = _seriesNames
+
+    fun noteSeries(account: String, items: List<ServerItem>) = noteSeries(items.mapNotNull { i -> i.series?.let { "$account:${i.id}" to it } })
+
+    private fun noteSeries(names: List<Pair<String, String>>) {
+        val new = names.filter { (book, name) -> _seriesNames.value[book] != name }
+        if (new.isEmpty()) return
+        _seriesNames.update { it + new }
+        namesFile.edit().apply { new.forEach { (book, name) -> putString(book, name) } }.apply()
+    }
+
+    /** The series a book from a server is in, if that's been looked up. */
+    fun knownSeries(book: Book): List<ServerSeries>? = series[book.uri]
+
+    /** Asks the server for them; empty when it can't be reached. Not on the main thread. */
+    fun seriesOf(book: Book): List<ServerSeries> = knownSeries(book) ?: try {
+        clientFor(book)?.seriesOf(book.remoteItem ?: return emptyList())?.also { found ->
+            series[book.uri] = found
+            if (found.isNotEmpty()) noteSeries(listOf(book.uri to found.joinToString(", ") { s -> s.group.name + s.number?.let { " #$it" }.orEmpty() }))
+        }.orEmpty()
+    } catch (e: ServerException) {
+        emptyList()
+    }
 
     /** What to call the server a book comes from. Null for local books. */
     fun nameFor(book: Book): String? = book.server?.let { kind -> _connections.value.firstOrNull { it.account == book.account }?.name ?: kind.label }

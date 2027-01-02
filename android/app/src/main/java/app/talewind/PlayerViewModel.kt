@@ -240,6 +240,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun add(account: String, item: ServerItem): Book =
         lib.addRemoteBook(account, item.id, item.title, item.author, item.durationSecs).also {
+            servers.noteSeries(account, listOf(item))
             refresh()
             Genres.look(getApplication())
         }

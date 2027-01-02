@@ -64,10 +64,11 @@ impl Fake {
         if !(auth.ends_with(&suffix) || (self.legacy && auth == "Bearer permanent")) {
             return (401, Value::Null);
         }
-        let book = json!({ "id": "b1", "mediaType": "book", "media": { "duration": 100.0, "metadata": { "title": "Dune", "authorName": "Frank Herbert" } } });
+        let book = json!({ "id": "b1", "mediaType": "book", "media": { "duration": 100.0, "metadata": { "title": "Dune", "authorName": "Frank Herbert", "seriesName": "Dune #1" } } });
         let ebook = json!({ "id": "e1", "mediaType": "book", "media": { "duration": 0, "metadata": { "title": "Ebook" } } });
         match (method, route) {
-            ("GET", "/api/me") => (200, json!({ "id": if self.stranger { "u2" } else { "u1" } })),
+            ("GET", "/api/me") => (200, json!({ "id": if self.stranger { "u2" } else { "u1" }, "mediaProgress": [
+                { "libraryItemId": "p1", "isFinished": true }, { "libraryItemId": "p2", "isFinished": false }] })),
             ("GET", "/api/libraries") => (200, json!({ "libraries": [
                 { "id": "l1", "name": "Books", "mediaType": "book" }, { "id": "l2", "name": "Pods", "mediaType": "podcast" }] })),
             // "au 1" and "s1" in base64.
@@ -77,6 +78,13 @@ impl Fake {
                     "metadata": { "title": id, "series": { "id": "s1", "name": "Dune", "sequence": n } } } });
                 (200, json!({ "results": [part("p1", json!("1")), part("p2", json!("1.5")), part("p3", Value::Null)], "total": 5 }))
             }
+            ("GET", "/api/libraries/l1/personalized") => (200, json!([
+                { "id": "continue-listening", "label": "Continue Listening", "type": "book", "entities": [book] },
+                { "id": "continue-series", "label": "Continue Series", "type": "book", "entities": [book, ebook] },
+                { "id": "recent-series", "label": "Recent Series", "type": "series", "entities": [{ "id": "s1" }] },
+                { "id": "discover", "label": "Discover", "type": "book", "entities": [ebook] }])),
+            // "not-started" in base64.
+            ("GET", "/api/libraries/l1/items") if path.contains("filter=progress.bm90LXN0YXJ0ZWQ%3D&") => (200, json!({ "results": [book], "total": 1 })),
             ("GET", "/api/libraries/l1/authors") => (200, json!({ "results": [
                 { "id": "au 1", "name": "Frank Herbert", "numBooks": 2 }, { "id": "au2", "name": "Gone", "numBooks": 0 }], "total": 3 })),
             ("GET", "/api/libraries/old/authors") => (200, json!({ "authors": [{ "id": "a", "name": "A", "numBooks": 1 }] })),
@@ -88,7 +96,8 @@ impl Fake {
                 (200, json!({ "book": [{ "libraryItem": { "id": "b2", "mediaType": "book",
                     "media": { "duration": 5, "metadata": { "title": "X", "authors": [{ "name": "A" }, { "name": "B" }] } } } }] }))
             }
-            ("GET", "/api/items/b1") => (200, json!({ "media": { "tags": ["Owned"], "metadata": { "genres": ["Fantasy"] }, "tracks": [
+            ("GET", "/api/items/b1") => (200, json!({ "libraryId": "l1", "media": { "tags": ["Owned"],
+                "metadata": { "genres": ["Fantasy"], "series": [{ "id": "s1", "name": "Dune", "sequence": "1" }, { "id": "s2", "name": "Sand", "sequence": null }] }, "tracks": [
                 { "ino": "11", "startOffset": 0, "duration": 60.0 }, { "ino": "12", "startOffset": 60.0, "duration": 40.0 }],
                 "duration": 100.0, "chapters": [{ "start": 0, "title": "One" }, { "start": 30.5, "title": "" }] }, "libraryFiles": [
                 { "ino": "11", "metadata": { "filename": "a.mp3" } }, { "ino": "13", "metadata": { "filename": "Maps.PDF" } }] })),
@@ -194,6 +203,21 @@ fn browses_by_author_and_series() {
     assert!(books.has_more);
     let numbers: Vec<_> = books.items.iter().map(|b| b.series_number.as_deref()).collect();
     assert_eq!(numbers, [Some("1"), Some("1.5"), None]);
+}
+
+#[test]
+fn finds_unread_books_and_the_series_of_a_book() {
+    let (c, _, _) = sign_in(Fake::default());
+    assert!(c.has_unread());
+    let unread = c.unread("l1".into(), 0, 2).unwrap();
+    assert_eq!((unread.items.len(), unread.has_more), (1, false));
+    assert_eq!(c.finished().unwrap(), ["p1"]);
+    assert_eq!(unread.items[0].series.as_deref(), Some("Dune #1"));
+    assert_eq!(c.shelves("l1".into()).unwrap(), vec![ServerShelf { name: "Continue Series".into(), items: unread.items }]);
+    let series = c.series_of("b1".into()).unwrap();
+    let dune = ServerGroup { id: "s1".into(), name: "Dune".into(), books: None };
+    assert_eq!(series[0], ServerSeries { library_id: "l1".into(), group: dune, number: Some("1".into()) });
+    assert_eq!((series.len(), &series[1].number), (2, &None));
 }
 
 #[test]
