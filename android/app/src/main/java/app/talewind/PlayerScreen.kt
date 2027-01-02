@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -38,9 +39,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import uniffi.talewind_core.bookmarksAsText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import uniffi.talewind_core.Book
 import uniffi.talewind_core.Bookmark
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.ListeningSession
+import uniffi.talewind_core.ServerSeries
 import uniffi.talewind_core.SleepTimer
 import uniffi.talewind_core.chapterAt
 import kotlin.math.roundToInt
@@ -91,7 +96,7 @@ fun PlayPauseIcon(ui: PlayerUi, size: Dp) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
+fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState, onSeries: (Book, ServerSeries) -> Unit) {
     val ui by vm.ui.collectAsState()
     val prefs by LocalContext.current.talewind.settings.prefs.collectAsState()
     val book = ui.book ?: return
@@ -131,12 +136,12 @@ fun PlayerScreen(vm: PlayerViewModel, snackbar: SnackbarHostState) {
             if (maxWidth > maxHeight) {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
                     Artwork(vm, ui, video, Modifier.weight(1f).fillMaxHeight())
-                    Column(Modifier.weight(1.2f).verticalScroll(rememberScrollState())) { Details(vm, ui, prefs, onPanel = { panel = it }) }
+                    Column(Modifier.weight(1.2f).verticalScroll(rememberScrollState())) { Details(vm, ui, prefs, wide = true, onSeries, onPanel = { panel = it }) }
                 }
             } else {
                 Column {
                     Artwork(vm, ui, video, Modifier.weight(1f).fillMaxWidth())
-                    Details(vm, ui, prefs, onPanel = { panel = it })
+                    Details(vm, ui, prefs, wide = false, onSeries, onPanel = { panel = it })
                 }
             }
         }
@@ -174,7 +179,7 @@ private fun Artwork(vm: PlayerViewModel, ui: PlayerUi, video: Float?, modifier: 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (Panel) -> Unit) {
+private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, wide: Boolean, onSeries: (Book, ServerSeries) -> Unit, onPanel: (Panel) -> Unit) {
     val book = ui.book ?: return
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         ui.chapter?.let {
@@ -182,6 +187,8 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
         }
         Text(book.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         book.author?.let { Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        // In a low window the play button comes first.
+        if (!wide) SeriesButtons(book, onSeries)
         SyncStatus(vm, book)
         DownloadStatus(book)
         Timeline(vm, ui, prefs)
@@ -197,6 +204,7 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
                 Icon(Icons.Default.SkipNext, "Next chapter", Modifier.size(32.dp))
             }
         }
+        if (wide) SeriesButtons(book, onSeries)
         // Wraps, as large text doesn't fit beside each other on a small phone.
         FlowRow(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(onClick = { onPanel(Panel.Speed) }) { Text(speedText(ui.speed), Modifier.semantics { contentDescription = "Speed, ${speedText(ui.speed)}" }) }
@@ -213,6 +221,25 @@ private fun Details(vm: PlayerViewModel, ui: PlayerUi, prefs: Prefs, onPanel: (P
             }
         }
     }
+}
+
+/** Leads to the series of the book. It can be in several, but there's no room for more than two. */
+@Composable
+private fun SeriesButtons(book: Book, onSeries: (Book, ServerSeries) -> Unit) = seriesOf(book).take(2).forEach { s ->
+    TextButton(onClick = { onSeries(book, s) }) {
+        Text(listOfNotNull(s.group.name, s.number?.let { "book $it" }).joinToString(", "), Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Show the series", Modifier.size(18.dp))
+    }
+}
+
+/** The series of a book from a server. Empty until the server has answered, and for other books. */
+@Composable
+fun seriesOf(book: Book?): List<ServerSeries> {
+    val accounts = LocalContext.current.talewind.servers
+    val clients by accounts.clients.collectAsState()
+    var found by remember(book?.uri, clients) { mutableStateOf(book?.let(accounts::knownSeries).orEmpty()) }
+    LaunchedEffect(book?.uri, clients) { if (book?.account != null && found.isEmpty()) found = withContext(Dispatchers.IO) { accounts.seriesOf(book) } }
+    return found
 }
 
 /** The slider and times, over the chapter or the whole book as the person chose. */

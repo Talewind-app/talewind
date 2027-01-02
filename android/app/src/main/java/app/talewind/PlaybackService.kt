@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.media.audiofx.LoudnessEnhancer
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.KeyEvent
@@ -51,6 +52,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.talewind_core.Book
 import uniffi.talewind_core.BookmarkKind
 import uniffi.talewind_core.LibraryException
 import uniffi.talewind_core.Chapter
@@ -315,7 +317,10 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
         if (startNotice.stays(startInForegroundRequired, player.playbackState == Player.STATE_IDLE)) return
-        super.onUpdateNotification(session, startInForegroundRequired || awaitingShake)
+        // Between two books the player is at its end. Out of the foreground, with the screen off, Android wouldn't
+        // let the service back in for the next one. What's asked for here can also be a moment behind the player.
+        val between = player.playWhenReady && goingOn?.isActive == true
+        super.onUpdateNotification(session, startInForegroundRequired || awaitingShake || between || isGoing)
     }
 
     /** Skip buttons, showing the person's own intervals. */
@@ -502,6 +507,7 @@ class PlaybackService : MediaLibraryService() {
             pausedAt = null // The pause was in the other book.
             sleep.bookChanged()
             readChapters()
+            askForNext()
             changedInCar(CarLibrary.RECENT, CarLibrary.CHAPTERS, CarLibrary.BOOKMARKS)
         }
 
@@ -518,7 +524,7 @@ class PlaybackService : MediaLibraryService() {
             val sleeping = talewind.sleep.value is SleepTimer.EndOfChapters
             if (sleeping) talewind.sleep.value = SleepTimer.Off
             // The book is over, but the player would start by itself on whatever is loaded next.
-            if (sleeping || !settings.now.autoplay) player.pause() else playNext()
+            if (sleeping || !settings.now.run { autoplaySeries || autoplay }) player.pause() else playNext()
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) = attachBoost(audioSessionId)
@@ -559,15 +565,24 @@ class PlaybackService : MediaLibraryService() {
         player.clearMediaItems()
     }
 
+    /** Getting the next book ready, after one that ended. */
+    private var goingOn: Job? = null
+
     private fun playNext() {
         val finished = player.currentMediaItem?.bookId ?: return
-        val folder = library.book(finished)?.folderId
-        val next = library.nextBook(finished, settings.now.sortIn(folder), settings.now.autoplayFinished) ?: return player.pause()
-        scope.launch {
+        val book = library.book(finished) ?: return player.pause()
+        val prefs = settings.now
+        // The player keeps the phone awake only while there's sound.
+        val awake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "talewind:next")
+        awake.setReferenceCounted(false)
+        awake.acquire(NEXT_WITHIN_MS)
+        goingOn = scope.launch {
+            val next = (if (prefs.autoplaySeries) nextInSeries(book, prefs.autoplayFinished) else null)
+                ?: if (prefs.autoplay) library.nextBook(finished, prefs.sortIn(book.folderId), prefs.autoplayFinished) else null
             val loaded = try {
-                talewind.loader.load(next.id)
+                next?.let { talewind.loader.load(it.id) }
             } catch (e: ServerException) {
-                AppLog.w("Couldn't go on with book ${next.id}", e)
+                AppLog.w("Couldn't go on with book ${next?.id}", e)
                 null
             } catch (e: NotReady) {
                 null
@@ -577,6 +592,35 @@ class PlaybackService : MediaLibraryService() {
             if (!waiting) return@launch
             if (loaded == null) player.pause() else player.open(loaded)
             talewind.libraryChanged()
+        }.also { it.invokeOnCompletion { awake.release() } }
+    }
+
+    /** While the book plays, so that the next one is known at its end, even if the server is away by then. */
+    private fun askForNext() {
+        val id = player.currentMediaItem?.bookId ?: return
+        if (!settings.now.autoplaySeries) return
+        talewind.backgroundScope.launch(Dispatchers.IO) {
+            val book = library.book(id)?.takeIf { it.remoteItem != null } ?: return@launch
+            runCatching { talewind.servers.nextInSeries(book, settings.now.autoplayFinished) }
+        }
+    }
+
+    /** The next book in the series, from the library or added to it from the server. */
+    private suspend fun nextInSeries(book: Book, includeFinished: Boolean): Book? {
+        val account = book.account ?: return null
+        if (book.remoteItem == null) return null
+        val servers = talewind.servers
+        // Outlives the wait: a request can't be stopped halfway.
+        val asking = talewind.backgroundScope.async(Dispatchers.IO) { runCatching { servers.nextInSeries(book, includeFinished) } }
+        val inTime = withTimeoutOrNull(SERIES_WAIT_MS) { asking.await() }
+        return withContext(Dispatchers.IO) {
+            if (inTime?.isSuccess != true) {
+                val known = servers.knownNext(book)
+                library.books().firstOrNull { it.uri == known && talewind.downloads.tracks(it.id) != null }?.let { return@withContext it }
+            }
+            val item = (inTime ?: asking.await()).onFailure { AppLog.w("Couldn't ask for what follows book ${book.id}", it) }.getOrNull() ?: return@withContext null
+            servers.noteSeries(account, listOf(item))
+            library.addRemoteBook(account, item.id, item.title, item.author, item.durationSecs)
         }
     }
 
@@ -732,6 +776,10 @@ class PlaybackService : MediaLibraryService() {
         const val SAVE_EVERY_MS = 10_000L
         const val SEND_EVERY_SAVES = 3
         const val ENOUGH_BUFFERED_MS = 20_000L
+
+        // After this, a next book that is on the phone plays without asking the server.
+        const val SERIES_WAIT_MS = 2_000L
+        const val NEXT_WITHIN_MS = 120_000L
         const val SEND_MOVE_AFTER_MS = 1_500L
         const val STALE_AFTER_MS = 30_000L
         const val BOOST_MILLIBELS = 600 // Twice the volume.

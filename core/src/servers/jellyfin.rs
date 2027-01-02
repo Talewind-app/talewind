@@ -216,6 +216,7 @@ fn books_in(v: &Value) -> Result<Vec<ServerItem>> {
                 author: text(&i["AlbumArtist"]).or_else(|| text(&i["Artists"][0])),
                 duration_secs: duration(i),
                 series_number: None,
+                series: None,
             })
         })
         .collect())

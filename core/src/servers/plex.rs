@@ -201,6 +201,7 @@ fn albums(c: &ServerClient, library: &str, query: &str) -> Result<(Vec<ServerIte
                 author: text(&a["parentTitle"]),
                 duration_secs: 0.0,
                 series_number: None,
+                series: None,
             })
         })
         .collect();
